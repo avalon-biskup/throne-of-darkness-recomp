@@ -5,16 +5,16 @@
 # Throne of Darkness Recomp
 
 **Seven samurai, one Dark Warlord, and a picture that finally does them justice.**<br>
-Play the 2001 action RPG on a modern Mac, Windows or Linux PC: widescreen, smooth, sharp, and with a controller if you like.
+Play the 2001 action RPG on a modern Mac, Windows or Linux PC: widescreen, smooth and sharp.
 
 ![macOS 15+](https://img.shields.io/badge/macOS-15%2B%20·%20Apple%20silicon-1f6feb?style=flat-square&logo=apple)
 ![Windows](https://img.shields.io/badge/Windows-10%20and%2011%20·%2064--bit-0078d4?style=flat-square)
 ![Linux](https://img.shields.io/badge/Linux-x86--64%20·%20AppImage-e95420?style=flat-square&logo=linux&logoColor=white)
 ![Smooth motion](https://img.shields.io/badge/motion-smooth%2060%20fps-2ea043?style=flat-square)
-![Controllers](https://img.shields.io/badge/controllers-every%20button%20remappable-8957e5?style=flat-square)
+![Controllers](https://img.shields.io/badge/controllers-experimental-8957e5?style=flat-square)
 [![GPL v3](https://img.shields.io/badge/licence-GPL%20v3-bd0000?style=flat-square)](LICENSE)
 
-[**Download**](../../releases/latest) · [Before and after](#-before-and-after) · [Controllers](#-made-for-controllers-too) · [Get started](#-get-started) · [Help test](#-help-test-it) · [Build it](#-build-it-yourself) · [Credits](#-built-on-the-work-of-others)
+[**Download**](../../releases/latest) · [Before and after](#-before-and-after) · [Controllers](#-controllers-experimental) · [Get started](#-get-started) · [Help test](#-help-test-it) · [Build it](#-build-it-yourself) · [Credits](#-built-on-the-work-of-others)
 
 </div>
 
@@ -33,7 +33,7 @@ Play the 2001 action RPG on a modern Mac, Windows or Linux PC: widescreen, smoot
 | 🖥️ **Real widescreen** | You see more of the world, with nothing stretched. The interface reaches both edges of the screen |
 | 🖼️ **A redrawn interface** | Panels, icons, faces and letters, redrawn sharper on your own computer |
 | 🔍 **Clean edges** | Anti-aliasing, at your screen's full resolution |
-| 🎮 **Controllers** | Xbox, PlayStation, Switch and others. You choose what each button does |
+| 🎮 **Controllers, as an experiment** | Xbox, PlayStation, Switch and others. You choose what each button does |
 | ⚡ **A native program** | The game's own code, compiled for your computer. No emulator, no Wine |
 | 🍎🪟🐧 **macOS, Windows and Linux** | One download, nothing else to install |
 
@@ -116,7 +116,12 @@ Walking and fighting look fluid, and the game plays at exactly the same speed.
 
 Widescreen, smooth motion, anti-aliasing and the redrawn interface each have their own switch. Turn everything off for the 2001 look.
 
-## 🎮 Made for controllers, too
+## 🎮 Controllers (experimental)
+
+> [!CAUTION]
+> **Throne of Darkness was never meant to be played with a controller.** It was designed for a mouse and keyboard, and they are still the best way to
+> play it. Controllers are supported only as an experimental feature: the sticks and buttons stand in for the mouse and keys. Making the game
+> truly comfortable on a controller would mean modifying its engine, with auto-aim and more, and this project doesn't do that.
 
 <img src="docs/buttons.png" alt="The window to choose what each button does" width="54%" align="right">
 
@@ -204,7 +209,7 @@ In the `userdata` folder, next to the imported game:
 
 - **macOS** is where most of the testing was done, in every kind of area. Nobody has finished the game from start to end with it yet.
 - **Windows** has been tested through CrossOver, and **Linux** in a container, not yet on real PCs.
-- **Controllers** were tested with a simulated one.
+- **Controllers** are experimental, and were tested with a simulated one.
 - **The world itself** keeps its original artwork, with smooth edges. The redrawing is for the interface.
 - **Recomp Achievements:** started from [RecompLauncher](https://recomplauncher.com), the game can report finished quests. The
   [list](achievements.json) is a draft.
