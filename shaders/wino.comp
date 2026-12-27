@@ -1,0 +1,56 @@
+#version 450
+/* The same convolution in fewer multiplications (Winograd's F(4x4, 3x3)), in three steps: FORWARD turns squares of 6 x 6 pixels into 36 numbers,
+   MULTIPLY joins the planes, each of the 36 by itself, BACK makes 4 x 4 pixels of the result. Sets as in conv.comp. */
+#ifdef MULTIPLY
+#define N 4          /* squares at a time */
+layout(local_size_x = 60, local_size_y = 1, local_size_z = 1) in;
+#else
+layout(local_size_x = 10, local_size_y = 10, local_size_z = 1) in;
+#endif
+layout(std140, set = 2, binding = 0) uniform P {
+    ivec4 size;     /* the picture's width and height, squares in a line, squares */
+    ivec4 src;      /* first plane, planes there, first of the planes after them, planes in all */
+    ivec4 dst;      /* first plane, planes, first weight, first bias */
+    ivec4 more;
+    vec4 k;
+} p;
+layout(std430, set = 0, binding = 0) readonly buffer W { uvec4 w[]; };
+layout(std430, set = 1, binding = 0) buffer S { uvec2 s[]; };
+layout(std430, set = 1, binding = 1) buffer D { uvec2 d[]; };
+vec4 un(uvec2 v) { return vec4(unpackHalf2x16(v.x), unpackHalf2x16(v.y)); }
+uvec2 pk(vec4 v) { return uvec2(packHalf2x16(v.xy), packHalf2x16(v.zw)); }
+#ifdef MULTIPLY
+void main() {
+    int t = int(gl_GlobalInvocationID.x)*N, f = int(gl_GlobalInvocationID.y), z = int(gl_WorkGroupID.z)*4; if (t >= p.size.w || f >= 36) return;
+    vec4 a[4*N]; for (int k = 0; k < 4*N; k++) a[k] = vec4(0); int at = p.dst.z + (z*9 + f)*p.src.w*8;
+    for (int g = 0; g < p.src.w; g++) {
+        int from = ((g < p.src.y ? p.src.x + g : p.src.z + g - p.src.y)*36 + f)*p.size.w + t; vec4 e[N]; for (int q = 0; q < N; q++) e[q] = un(s[from + q]);
+        for (int k = 0; k < 4; k++) { uvec4 u = w[at], v = w[at + 1]; at += 2; vec4 c0 = un(u.xy), c1 = un(u.zw), c2 = un(v.xy), c3 = un(v.zw);
+            for (int q = 0; q < N; q++) a[k*N + q] += c0*e[q].x + c1*e[q].y + c2*e[q].z + c3*e[q].w; }
+    }
+    for (int k = 0; k < 4 && z + k < p.dst.y; k++) for (int q = 0; q < N; q++) d[((p.dst.x + z + k)*36 + f)*p.size.w + t + q] = pk(a[k*N + q]);
+}
+#endif
+#ifdef FORWARD
+void line(inout vec4 a, inout vec4 b, inout vec4 c, inout vec4 d_, inout vec4 e, inout vec4 f) {
+    vec4 r0 = 4*a - 5*c + e, m = e - 4*c, n = d_ - 4*b, o = e - c, q = 2*(d_ - b), r5 = 4*b - 5*d_ + f; a = r0; b = m + n; c = m - n; d_ = o + q; e = o - q; f = r5; }
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy); int g = int(gl_WorkGroupID.z); if (t.x >= p.size.z || t.y >= p.size.z) return; vec4 v[36];
+    for (int y = 0; y < 6; y++) for (int x = 0; x < 6; x++) v[y*6 + x] = un(s[((p.src.x + g)*(p.size.y + 2) + t.y*4 + y)*(p.size.x + 2) + t.x*4 + x]);
+    for (int k = 0; k < 6; k++) line(v[k*6], v[k*6 + 1], v[k*6 + 2], v[k*6 + 3], v[k*6 + 4], v[k*6 + 5]);
+    for (int k = 0; k < 6; k++) line(v[k], v[6 + k], v[12 + k], v[18 + k], v[24 + k], v[30 + k]);
+    for (int k = 0; k < 36; k++) d[((p.dst.x + g)*36 + k)*p.size.w + t.y*p.size.z + t.x] = pk(v[k]);
+}
+#endif
+#ifdef BACK
+void line(vec4 a, vec4 b, vec4 c, vec4 d_, vec4 e, vec4 f, out vec4 q0, out vec4 q1, out vec4 q2, out vec4 q3) { vec4 m = b + c, n = b - c, o = d_ + e, q = d_ - e; q0 = a + m + o; q1 = n + 2*q; q2 = m + 4*o; q3 = n + 8*q + f; }
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy); int g = int(gl_WorkGroupID.z); if (t.x >= p.size.z || t.y >= p.size.z) return; vec4 v[36], h[24], b = uintBitsToFloat(w[p.dst.w + g]);
+    for (int k = 0; k < 36; k++) v[k] = un(s[(g*36 + k)*p.size.w + t.y*p.size.z + t.x]);
+    for (int k = 0; k < 6; k++) line(v[k*6], v[k*6 + 1], v[k*6 + 2], v[k*6 + 3], v[k*6 + 4], v[k*6 + 5], h[k*4], h[k*4 + 1], h[k*4 + 2], h[k*4 + 3]);
+    for (int x = 0; x < 4; x++) { vec4 r[4]; line(h[x], h[4 + x], h[8 + x], h[12 + x], h[16 + x], h[20 + x], r[0], r[1], r[2], r[3]);
+        for (int y = 0; y < 4; y++) { int at = (t.y*4 + y + 1)*(p.size.x + 2) + t.x*4 + x + 1, plane = (p.size.y + 2)*(p.size.x + 2); vec4 q = r[y] + b; q = mix(q, q*p.k.x, lessThan(q, vec4(0)))*p.k.y;
+            if (p.more.x >= 0) q = q + un(d[(p.more.x + g)*plane + at]); if (p.more.y >= 0) q = q*p.k.z + un(d[(p.more.y + g)*plane + at]);
+            d[(p.dst.x + g)*plane + at] = pk(q); } }
+}
+#endif

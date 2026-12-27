@@ -1,0 +1,27 @@
+# Deliberate changes to the game, applied while translating.
+# imm ADDR OLD EXPR   : replace the constant OLD in that instruction
+# after ADDR CODE     : C code to run after that instruction
+# wrap ADDR           : the translated function becomes f_ADDR_orig; the runtime supplies f_ADDR
+
+# Drawing commands of the sprite library (runtime/sps.c)
+wrap 10001410   # Flat_Rectangle::Record
+wrap 10001470   # Sprite::Record
+wrap 10001510   # Stencil_Sprite::Record
+wrap 10004aa0   # Copy_Rectangle::Record
+wrap 10011950   # Copy_Rectangle_Alpha::Record
+wrap 10012900   # Flat_Rectangle_Alpha::Record
+wrap 10012930   # LightMap::Record
+wrap 10011940   # Output_Rectangle::Record
+wrap 100011f0   # Processor::Process
+
+# The world view and the objects that draw themselves in it (runtime/sps.c)
+wrap 43e950
+wrap 41c9e0   # things standing in the world, by cells of 800 x 600
+wrap 42c170
+wrap 401e30
+wrap 4ac200   # from a place on the screen to one in the world: the mouse (runtime/sps.c)
+
+# The quest scripts' own steps (runtime/quests.c)
+wrap 612230   # MarkDone()
+wrap 60e560   # MarkStarted(), for tests
+wrap 616bb0   # GameOver(), only after the last fight

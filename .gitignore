@@ -1,0 +1,12 @@
+# translated from the game: made by "make translate", never shared
+/generated/
+/build/
+/libs/
+/local.mk
+__pycache__/
+.DS_Store
+# game files, art drawn from them, saves
+*.lot
+*.pak
+userdata/
+*.log

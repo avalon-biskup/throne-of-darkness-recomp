@@ -1,0 +1,34 @@
+#version 450
+/* One 3 x 3 convolution of the network that redraws the art (runtime/art.c). Pictures are kept as planes of four channels, each with an empty border of
+   one pixel; every number is a half. One invocation makes 2 x 2 pixels of up to four planes. */
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(std140, set = 2, binding = 0) uniform P {
+    ivec4 size;     /* the result's width and height, the source's */
+    ivec4 src;      /* first plane, planes there, first of the planes after them, planes in all */
+    ivec4 dst;      /* first plane, planes, first weight, first bias */
+    ivec4 more;     /* source plane added at the end or -1, a second or -1, how many times smaller the source is (as a shift) */
+    vec4 k;         /* negative results are multiplied by x, results by y, the sum with the first added plane by z */
+} p;
+layout(std430, set = 0, binding = 0) readonly buffer W { uvec4 w[]; };
+layout(std430, set = 1, binding = 0) buffer S { uvec2 s[]; };
+layout(std430, set = 1, binding = 1) buffer D { uvec2 d[]; };
+vec4 get(int g, ivec2 at) { uvec2 v = s[(g*(p.size.w + 2) + at.y + 1)*(p.size.z + 2) + at.x + 1]; return vec4(unpackHalf2x16(v.x), unpackHalf2x16(v.y)); }
+void main() {
+    ivec2 o = ivec2(gl_GlobalInvocationID.xy)*2; int z = int(gl_WorkGroupID.z)*4; if (o.x >= p.size.x || o.y >= p.size.y) return;
+    vec4 a[16]; for (int k = 0; k < 4; k++) { vec4 b = uintBitsToFloat(w[p.dst.w + z + k]); for (int q = 0; q < 4; q++) a[k*4 + q] = b; }
+    int at = p.dst.z + z*p.src.w*18;
+    for (int g = 0; g < p.src.w; g++) {
+        int from = g < p.src.y ? p.src.x + g : p.src.z + g - p.src.y; vec4 f[16];
+        for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++) f[y*4 + x] = get(from, (o + ivec2(x - 1, y - 1)) >> p.more.z);
+        for (int y = 0; y < 3; y++) for (int x = 0; x < 3; x++) for (int k = 0; k < 4; k++) {
+            uvec4 u = w[at], v = w[at + 1]; at += 2;
+            vec4 c0 = vec4(unpackHalf2x16(u.x), unpackHalf2x16(u.y)), c1 = vec4(unpackHalf2x16(u.z), unpackHalf2x16(u.w)), c2 = vec4(unpackHalf2x16(v.x), unpackHalf2x16(v.y)), c3 = vec4(unpackHalf2x16(v.z), unpackHalf2x16(v.w));
+            for (int q = 0; q < 4; q++) { vec4 e = f[(y + (q >> 1))*4 + x + (q & 1)]; a[k*4 + q] += c0*e.x + c1*e.y + c2*e.z + c3*e.w; }
+        }
+    }
+    for (int k = 0; k < 4 && z + k < p.dst.y; k++) for (int q = 0; q < 4; q++) {
+        ivec2 at = o + ivec2(q & 1, q >> 1); vec4 v = a[k*4 + q]; v = mix(v, v*p.k.x, lessThan(v, vec4(0)))*p.k.y;
+        if (p.more.x >= 0) v = v + get(p.more.x + z + k, at); if (p.more.y >= 0) v = v*p.k.z + get(p.more.y + z + k, at);
+        d[((p.dst.x + z + k)*(p.size.y + 2) + at.y + 1)*(p.size.x + 2) + at.x + 1] = uvec2(packHalf2x16(v.xy), packHalf2x16(v.zw));
+    }
+}

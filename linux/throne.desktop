@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Throne of Darkness
+Exec=throne
+Icon=throne
+Categories=Game;RolePlaying;
+Terminal=false
+StartupWMClass=throne

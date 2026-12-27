@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "game": "throne-of-darkness",
+  "source": "events",
+  "versions": ">=1.0.0",
+  "achievements": [
+    {"id": 1, "title": "Clear the Castle", "description": "Find the general who broke into your castle, and end him", "points": 10, "type": "progression", "event": "StrategicQuest1"},
+    {"id": 2, "title": "Fire and Prayer", "description": "Bring the blacksmith and the priest back to your side", "points": 10, "type": "progression", "event": "StrategicQuest2"},
+    {"id": 3, "title": "No One Left Behind", "description": "Free the captured villagers", "points": 10, "type": "progression", "event": "StrategicQuest3"},
+    {"id": 4, "title": "An Ally's Blade", "description": "Ask another clan for warriors to hold back Zanshin", "points": 10, "type": "progression", "event": "StrategicQuest4"},
+    {"id": 5, "title": "Let the Dead Rest", "description": "Stop Zanshin from turning villagers into undead soldiers", "points": 10, "type": "progression", "event": "StrategicQuest5"},
+    {"id": 6, "title": "Gatekeeper", "description": "Take the portal gates of the wilderness from the enemy", "points": 10, "type": "progression", "event": "StrategicQuest6"},
+    {"id": 7, "title": "Silence in the Cemetery", "description": "Break up the ritual that raises the ancient heroes", "points": 25, "type": "progression", "event": "StrategicQuest7"},
+    {"id": 8, "title": "Betrayal Repaid", "description": "Avenge the ally another clan betrayed", "points": 25, "type": "progression", "event": "StrategicQuest8"},
+    {"id": 9, "title": "What Remains", "description": "Find out what became of your ally's castle", "points": 25, "type": "progression", "event": "StrategicQuest9"},
+    {"id": 10, "title": "Oni Slayer", "description": "Defeat the Dai Oni", "points": 25, "type": "progression", "event": "StrategicQuest10"},
+    {"id": 11, "title": "The Wizard's Thread", "description": "Kill Tenkai, whose magic keeps Zanshin immortal", "points": 25, "type": "progression", "event": "StrategicQuest11"},
+    {"id": 12, "title": "Dawn over Yamato", "description": "Kill Zanshin, the Dark Warlord", "points": 50, "type": "win", "event": "DarkWarlord"},
+    {"id": 20, "title": "Seven Trials", "description": "Beat the seven monsters in the caves with the Mori wizard", "points": 10, "event": "WizardCit01", "bonus": true},
+    {"id": 21, "title": "Duty to the Priests", "description": "See that the priests are safe with the Mori leader", "points": 10, "event": "LeaderCit01", "bonus": true},
+    {"id": 22, "title": "Honor Bound", "description": "Win the challenge with the Mori berserker", "points": 10, "event": "BerserkerCit01", "bonus": true},
+    {"id": 23, "title": "The Head of Taisho", "description": "Bring the Shadow Commander's head to the ghost with the Oda leader", "points": 10, "event": "LeaderCit02", "bonus": true},
+    {"id": 24, "title": "Into the Lair", "description": "Hunt down Suigetsu with the Oda ninja", "points": 10, "event": "NinjaCit02", "bonus": true},
+    {"id": 25, "title": "Stone and Bamboo", "description": "Get better steel for the Oda swordsman", "points": 10, "event": "SwordsmanCit02", "bonus": true},
+    {"id": 26, "title": "A Monster of a Bow", "description": "Have a bow made from Geromon with the Tokugawa archer", "points": 10, "event": "ArcherCit03", "bonus": true},
+    {"id": 27, "title": "Three Parts, One Spear", "description": "Put the Spear of Bishamon together with the Tokugawa brick", "points": 10, "event": "BrickCit03", "bonus": true},
+    {"id": 28, "title": "Black Dragon", "description": "Defeat Koku-ryu with the Tokugawa wizard", "points": 10, "event": "WizardCit03", "bonus": true},
+    {"id": 29, "title": "Shadows Against Shadows", "description": "Look into the reports of ninjas with the Toyotomi ninja", "points": 10, "event": "NinjaCit04", "bonus": true},
+    {"id": 30, "title": "The Cave on the Slope", "description": "Find Tesaiki's cave with the Toyotomi berserker", "points": 10, "event": "BerserkerCit04", "bonus": true},
+    {"id": 31, "title": "Cornerstone", "description": "Recover the Kaname Stone with the Toyotomi wizard", "points": 10, "event": "WizardCit04", "bonus": true}
+  ]
+}
