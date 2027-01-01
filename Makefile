@@ -1,6 +1,6 @@
 GAME   ?= ../work/gog/app
 CC      = clang
-VERSION = 1.0.0
+VERSION = 1.0.1
 COMMON  = -fno-strict-aliasing -fwrapv -ffp-contract=off -Iruntime -Igenerated
 # macOS 15 or later; tools/libs.sh builds SDL3 and FFmpeg for that in libs/mac
 MACMIN  = -arch arm64 -mmacosx-version-min=15.0
@@ -30,6 +30,10 @@ build/ach_%.o: %.c Makefile | build
 build/%.o: runtime/%.c runtime/*.h Makefile | build
 	$(CC) $(CFLAGS) $(SDLC) -Ibuild -Wall -Wno-unused-function -c $< -o $@
 build/gpu.o: build/shaders.h
+build/sps.o: build/sides.h
+# the title screen's sides, kept in the program
+build/sides.h: assets/title-sides.png | build
+	cd assets && xxd -i title-sides.png > ../$@
 build/shaders.h: shaders/quad.vert shaders/quad.frag shaders/conv.comp shaders/wino.comp Makefile | build
 	for s in vert frag; do glslangValidator -V --target-env vulkan1.0 --quiet -o build/$$s.spv shaders/quad.$$s && spirv-cross --msl --msl-version 20300 build/$$s.spv --output build/$$s.msl && spirv-cross --hlsl --shader-model 51 build/$$s.spv --output build/$$s.hlsl || exit 1; done
 # SDL wants Metal's buffers in this order: uniforms, read only, read and write

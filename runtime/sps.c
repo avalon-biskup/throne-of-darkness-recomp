@@ -3,6 +3,7 @@
 #include "qoi.h"
 #include "funcs.h"
 #include "words.h"
+#include "sides.h"
 #include <SDL3/SDL.h>
 #define W(x) void f_##x(CPU *restrict c, u8 *restrict m)
 static int st(void) { static int v = -1; if (v < 0) v = getenv("RC_SPS") != 0; return v; }
@@ -29,13 +30,17 @@ static u32 rgba(u32 c) { u32 r = c >> 11, g = c >> 5 & 63, b = c & 31; return (r
 /* ---- redrawn art: pictures are read and unpacked by a thread of their own; until one is ready the original is shown */
 typedef struct { u64 key; u32 off, size; u16 w, h; u32 state; } packed; static packed *pk; static u32 npk; static FILE *pf; static SDL_Semaphore *pq; static u32 want_[4096]; static _Atomic u32 wh, wt; static struct { int x, y, row; } bg; static int bpage;
 static packed *in_pack(u64 key) { u32 a = 0, b = npk; while (a < b) { u32 k = (a + b)/2; if (pk[k].key < key) a = k + 1; else b = k; } return a < npk && pk[a].key == key ? &pk[a] : 0; }
+static packed side_[2];                 /* the title screen's sides */
+/* room for a redrawn picture: the oldest layer is used anew when all are full */
+static void stow(packed *p, u32 *px, int w, int h) {
+    SDL_LockMutex(mx); if (bg.x + w + 2 > BPAGE) { bg.x = 0; bg.y += bg.row; bg.row = 0; }
+    if (bg.y + h + 2 > BPAGE) { bpage = (bpage + 1) % BLAYERS; bg.x = bg.y = bg.row = 0; for (u32 k = 0; k < npk + 2; k++) { packed *o = k < npk ? &pk[k] : &side_[k - npk]; if (o->state >= 2 && (o->state >> 2 & 7) == (u32)bpage) o->state = 0; } }
+    p->state = 2 | (u32)bpage << 2 | (u32)(bg.x + 1) << 5 | (u32)(bg.y + 1) << 18; push(&ups, &nup, &capup, (upload){bpage, bg.x + 1, bg.y + 1, w, h, px, 1}); bg.x += w + 2; if (h + 2 > bg.row) bg.row = h + 2; SDL_UnlockMutex(mx); }
 static int unpack(void *x) { (void)x; for (;;) { SDL_WaitSemaphore(pq); packed *p = &pk[want_[wt++ & 4095]]; void *b = malloc(p->size); fseeko(pf, p->off, SEEK_SET); size_t n = fread(b, 1, p->size, pf);
     int w, h; u32 *px = n == p->size ? qoi_read(b, n, &w, &h) : 0; if (px) free(b); else {        /* tools/art.py makes PNG files */
     SDL_Surface *s = n == p->size ? SDL_LoadPNG_IO(SDL_IOFromConstMem(b, n), true) : 0, *t = s ? SDL_ConvertSurface(s, SDL_PIXELFORMAT_RGBA32) : 0; free(b); if (s) SDL_DestroySurface(s); if (!t) continue;
     w = t->w; h = t->h; px = malloc((size_t)(w*h)*4); for (int y = 0; y < h; y++) memcpy(px + y*w, (u8 *)t->pixels + y*t->pitch, (size_t)w*4); SDL_DestroySurface(t); }
-    SDL_LockMutex(mx); if (bg.x + w + 2 > BPAGE) { bg.x = 0; bg.y += bg.row; bg.row = 0; }
-    if (bg.y + h + 2 > BPAGE) { bpage = (bpage + 1) % BLAYERS; bg.x = bg.y = bg.row = 0; for (u32 k = 0; k < npk; k++) if (pk[k].state >= 2 && (pk[k].state >> 2 & 7) == (u32)bpage) pk[k].state = 0; }
-    p->state = 2 | (u32)bpage << 2 | (u32)(bg.x + 1) << 5 | (u32)(bg.y + 1) << 18; push(&ups, &nup, &capup, (upload){bpage, bg.x + 1, bg.y + 1, w, h, px, 1}); bg.x += w + 2; if (h + 2 > bg.row) bg.row = h + 2; SDL_UnlockMutex(mx); } return 0; }
+    stow(p, px, w, h); } return 0; }
 void art_open(const char *path) { u8 h[8]; char part[1200]; snprintf(part, sizeof part, "%s.part", path); if (!(pf = fopen(path, "rb")) && !(pf = fopen(part, "rb"))) return; if (fread(h, 1, 8, pf) != 8 || (memcmp(h, "TODA", 4) && memcmp(h, "TODP", 4))) return; memcpy(&npk, h + 4, 4); pk = calloc(npk, sizeof *pk); if (fread(pk, sizeof *pk, npk, pf) != npk) { npk = 0; return; }
     if (h[3] == 'P') { u32 n = 0; for (u32 k = 0; k < npk; k++) if (pk[k].size) pk[n++] = pk[k]; npk = n; }         /* art.c is not finished: what there is, in the order of the fingerprints as well */
     pq = SDL_CreateSemaphore(0); SDL_DetachThread(SDL_CreateThread(unpack, "art", 0)); if (g_verbose) fprintf(stderr, "%u redrawn pictures\n", npk); }
@@ -50,6 +55,8 @@ static void from(quad *q, art *a) {
    4: a table of lines at the next multiple of 4; a line is a list of spans, then their data: solid, or pairs of (how much shows through, colour). 3, 5 and 6 are in no archive. */
 #define ROW4 u32 l = L32(m, ((f + 0x14) & ~3u) + 4*(u32)y), q = l; if (!l) continue; while (!(L16(m, q + 2) & 0x8000)) q += 4; q += 4;     /* q: the data */ \
     for (int last = 0; !last; l += 4) { int a_ = L16(m, l) & 0x7fff, b_ = L16(m, l + 2) & 0x7fff, solid = L16(m, l) >> 15; last = L16(m, l + 2) >> 15;
+#define TITLE 0x291e05ed233d9d26ull      /* the picture behind the title menu and the options */
+enum { FOG = 440, FOGH = 127 }; static u32 *title_low;          /* where a film of fog runs over it, and that part of the picture itself */
 static art *sprite(const u8 *m, u32 f, u32 pal) {
     int top = L16(m,f+4), h = L16(m,f+6) - top, left = L16(m,f+8), w = L16(m,f+10) - left; if (h <= 0 || w <= 0 || w > PAGE || h > PAGE) return 0;
     int form = m[f+0x10]; u32 p = f + 0x11; u64 fh; if (form != 0 && form != 1 && form != 4) { count("unknown picture format", (u32)form, 0, 0); return 0; }
@@ -70,6 +77,7 @@ static art *sprite(const u8 *m, u32 f, u32 pal) {
     else if (form == 1) { for (int y = 0, x = 0; y < h;) { u8 o = m[p++]; int n = o >> 2; if ((o & 3) == 3) { u8 v = m[p++]; for (n += 2; n--;) PUT(v, 0) } else if (o & 1) for (n++; n--;) PUT(m[p++], 0) else if (o & 2) { y++; x = n; } else x += n; } }
     else for (int y = 0, x = 0; y < h;) { u8 o = m[p++]; int n = o >> 2;
         if ((o & 3) == 3) for (n++; n--;) PUT(m[p++], 255) else if (o & 1) PUT(m[p++], 255*(32 - (n > 32 ? 32 : n))/32) else if (o & 2) { y++; x = n; } else x += n; }
+    if (key == TITLE && !title_low && w == 800 && h == 600) { title_low = malloc(800*FOGH*4); memcpy(title_low, px + 800*FOG, 800*FOGH*4); }
     push(&ups, &nup, &capup, (upload){page, a->x, a->y, w, h, px}); return a;
 }
 
@@ -104,6 +112,27 @@ static int wants(u32 proc) { return proc == mainproc; }
 static u32 frame_of(const u8 *m, u32 p) { return L32(m, L32(m, L32(m,p)+0x24) + 4*L16(m,p+4)); }
 static struct { u32 g, buf; int top, px, py, cw, ch, str, w, h; } lm;       /* the light map; its grid is read when the picture is made */
 #define MOVES if (inworld) i->dx = S[rec].camdx + objdx, i->dy = S[rec].camdy + objdy;
+/* The title screen was painted for 4:3. Its sides on a wide screen are a picture of our own (assets/title-sides.png: 504 x 2160 for the left, as much for the right, for a screen 3840 x 2160);
+   their inner edges fade out over the title's own. */
+static int titled;                      /* this scene shows it: 1, with the film 2 */
+/* The fog moves and the sides do not: what the middle shows at its edges goes on beside it as in a mirror, and fades into the painting. */
+static void title_fog(int z, const u32 *px) {
+    enum { IN = 7, W = 133 + IN }; if (!px) return;            /* IN: as far as the painting reaches into the middle */
+    for (int k = 0; k < 2; k++) { float x = k ? 800 - IN : IN - W; item *i = add(z, P_OVER, x, FOG, W, FOGH); u32 *d = bitmap(&i->q, W, FOGH); if (!d) { S[rec].n--; return; } i->clip[0] = x; i->clip[1] = FOG; i->clip[2] = x + W; i->clip[3] = FOG + FOGH;
+        for (int y = 0; y < FOGH; y++) for (int u = 0; u < W; u++) { int n = (k ? u : W - 1 - u) - IN; float t = 1 - (float)n/(W - IN - 8), a = n < 0 ? 1 : t <= 0 ? 0 : t*t*(3 - 2*t); a *= SDL_min((float)(y + 1)/12, 1); if (n < 0) n = -1 - n;
+            u32 v = px[(titled == 1 && y > FOGH - 6 ? FOGH - 6 : y)*800 + (k ? 799 - n : n)], c = 0;       /* without the film the picture's own last lines show, which are ragged */
+            for (int b = 0; b < 24; b += 8) c |= (u32)((float)(v >> b & 255)*a + .5f) << b; *d++ = c | (u32)(255*a + .5f) << 24; } }
+}
+static void title_sides(int z) {
+    enum { W = 504, H = 2160 }; static u32 *all; static int tried; if (!g_ext) return;
+    if (!tried) { tried = 1; SDL_Surface *s = SDL_LoadPNG_IO(SDL_IOFromConstMem(title_sides_png, title_sides_png_len), true), *t = s ? SDL_ConvertSurface(s, SDL_PIXELFORMAT_RGBA32) : 0;
+        if (t && t->w == 2*W && t->h == H && SDL_PremultiplySurfaceAlpha(t, false)) { all = malloc(2*W*H*4); for (int y = 0; y < H; y++) memcpy(all + y*2*W, (u8 *)t->pixels + y*t->pitch, 2*W*4); } else fprintf(stderr, "the title's sides: %s\n", SDL_GetError()); SDL_DestroySurface(s); SDL_DestroySurface(t); }
+    if (!all) return;
+    for (int k = 0; k < 2; k++) { SDL_LockMutex(mx); u32 v = side_[k].state; SDL_UnlockMutex(mx);
+        if (v < 2) { u32 *px = malloc(W*H*4); for (int y = 0; y < H; y++) memcpy(px + y*W, all + y*2*W + k*W, W*4); stow(&side_[k], px, W, H); v = side_[k].state; if (g_verbose) fprintf(stderr, "title side %d made ready\n", k); }
+        float w = W/3.6f, x = k ? 800 + 400/3.f - w : -400/3.f; item *i = add(z, P_OVER, x, 0, w, 600); quad *q = &i->q; i->clip[0] = x; i->clip[1] = 0; i->clip[2] = x + w; i->clip[3] = 600;
+        q->layer = (float)(v >> 2 & 7); q->sx = (float)(v >> 5 & 8191); q->sy = (float)(v >> 18); q->sw = W; q->sh = H; q->scale = 3.6f; }
+}
 static void draw_sprite(const u8 *m, u32 p) {
     u32 f = frame_of(m, p), t = L32(m,p+0x10), par = L32(m,p+0x14); int x = (s16)L16(m,p+6), y = (s16)L16(m,p+10);
     int top = L16(m,f+4), h = L16(m,f+6) - top, left = L16(m,f+8), w = L16(m,f+10) - left; art *a = sprite(m, f, L32(m,p+0x18)); if (!a) return;
@@ -125,6 +154,7 @@ static void draw_sprite(const u8 *m, u32 p) {
         case 5: { u32 g = L32(m,par+4); count("type 5", L32(m,par), 0, 0); q->cw = 32; q->ch = 1; q->ox = (float)left; grid(q, m + g, (left + w)/32 + 2, 1, 1, 1); } break;
         default: count("unknown sprite type", t, L32(m,par), L32(m,par+4));
     }
+    if (a->key == TITLE && !inworld) { title_sides(L16(m,p+8)); titled = g_ext != 0; }
 }
 
 /* ---- the hooks */
@@ -146,6 +176,7 @@ static void copy(u8 *m, u32 p, u32 proc, int alpha) {
     u32 ap = alpha ? L32(m,p+0x10) : 0, as = alpha ? L32(m,p+0x14) : 0;
     for (int y = 0; y < h; y++, s += pitch, ap += as) for (int x = 0; x < w; x++) { u32 v = rgba(L16(m, s + (u32)x*2)), a = 32; if (alpha) { u32 k = L8(m, ap + (u32)x); a = k > 32 ? 0 : 32 - k; } 
         *d++ = a == 32 ? v | 255u << 24 : (v & 255)*a/32 | (v >> 8 & 255)*a/32 << 8 | (v >> 16 & 255)*a/32 << 16 | 255*a/32 << 24; }
+    if (titled && !alpha && w == 800 && h == FOGH && i->q.x == 0 && i->q.y == FOG) { titled = 2; title_fog(i->z, d - w*h); }
 }
 W(10004aa0) { if (st()) count("copy", L32(m,c->ecx), L32(m,c->ecx+4), L32(m,c->esp)); if (wants(c->edx)) copy(m, c->ecx, c->edx, 0); f_10004aa0_orig(c, m); }
 W(10011950) { if (st()) count("copy_alpha", L32(m,c->ecx), L32(m,c->ecx+4), L32(m,c->esp)); if (wants(c->edx)) copy(m, c->ecx, c->edx, 1); f_10011950_orig(c, m); }
@@ -169,15 +200,16 @@ int menu_step(float *x, float *y, int d) {
     for (int k = 0; k < menu_n; k++) for (int j = 0; j < k; j++) if (fabsf(menu_at[k][0] - menu_at[j][0]) < 4 && fabsf(menu_at[k][1] - menu_at[j][1]) > 20) menu = 1;
     for (int k = 0; k < menu_n; k++) { float e = (menu_at[k][1] - *y)*(float)d; if (e > 6 && e < near) near = e, best = k; }
     if (menu && best >= 0) { *x = menu_at[best][0]; *y = menu_at[best][1]; } scene_unlock(); return menu; }
-static int panel[2]; static float vl, vr;        /* which are open; where the game sees the world: vl..vr */
+static int panel[2]; static float away[2];       /* which are open; how far each pushes the square buttons at its side away from the edge */
+static float vl, vr;                             /* where the game sees the world: vl..vr */
 static int by_z(const void *a, const void *b);
 /* the small square buttons at the sides, above the bar: -1 left, 1 right */
 static int side(const item *i) { const quad *q = &i->q; const float *c = i->clip; return q->w > 23 && q->w < 28 && q->h > 23 && q->h < 28 && c[0] == q->x && c[2] == q->x + q->w && q->y > 300 && c[1] < 480 ? q->x < 47 ? -1 : q->x > 727 ? 1 : 0 : 0; }
 static void panels(scene *s, float e) {
-    int in = -1; panel[0] = panel[1] = 0;
+    int in = -1; float l = 0, r = 0; panel[0] = panel[1] = 0; away[0] = away[1] = 0;      /* l..r: the panel's own place, also while it slides in or out (at x -400 to 0, or 800 to 400) */
     for (int k = 0; k < s->n; k++) { item *i = &s->it[k]; quad *q = &i->q; if (i->world) continue; float *c = i->clip;
-        if (q->mode == M_ART && q->w == 400 && q->h > 500 && q->y == 0 && (q->x == 0 || q->x == 400)) panel[in = q->x == 400] = 1;
-        else if (in >= 0 && (c[0] < (float)in*400 || c[2] > (float)in*400 + 400 || c[3] > 525 || side(i))) in = -1;
+        if (q->mode == M_ART && q->w == 400 && q->h > 500 && q->y == 0 && ((q->x > -400 && q->x <= 0) || (q->x >= 400 && q->x < 800))) { in = q->x > 0; panel[in] = 1; l = SDL_max(q->x, 0); r = SDL_min(q->x + 400, 800); away[in] = SDL_max(away[in], SDL_max(r - l - 12, 0)); }
+        else if (in >= 0 && (c[0] < l || c[2] > r || c[3] > 525 || side(i))) in = -1;
         if (in >= 0) moveit(i, in ? e : -e); }
 }
 static void widen(scene *s) {
@@ -194,7 +226,7 @@ static void widen(scene *s) {
         if (tip && !memcmp(tip, c, 16)) { d = mshift; i->tip = 1; }
         else if (c[1] >= 480) d = mid < bar.l ? -e : mid > bar.r ? e : 0;
         else if (is_round(i) && q->y > 200) d = mid < 300 ? -e : mid > 500 ? e : 0;     /* round buttons above the bar */
-        else if (side(i)) d = (float)side(i)*(panel[side(i) > 0] && e > 40 ? e - 388 : e);        /* square ones at the sides, or beside the panel there */
+        else if (side(i)) d = (float)side(i)*(e > 40 ? e - away[side(i) > 0] : e);        /* square ones at the sides, or beside the panel there */
         if (d != 0) moveit(i, d); }
     s->it[b].clip[2] = 0;       /* the bar itself: not drawn, these are instead */
     part(&B, -e, -e, bar.l - e); part(&B, 0, bar.l, bar.r); part(&B, e, bar.r + e, 800 + e);
@@ -237,8 +269,9 @@ static void say_saved(void) {
 W(100011f0) { u32 p = c->ecx, ret = L32(m,c->esp); if (st()) count("process", ret, 0, 0); f_100011f0_orig(c, m);
     if (ret != 0x68001b) return; extern char g_go[]; extern void go(u8 *); if (g_go[0]) go(m); extern int g_heal; extern void heal(u8 *); if (g_heal) heal(m); if (p != mainproc) { mainproc = p; lm.g = 0; clear(&S[rec]); return; }
     scene *s = &S[rec]; if (lm.g) { quad g = {0}; grid(&g, m + lm.g, lm.w, lm.h, lm.str, 1); for (int k = 0; k < s->n; k++) if (s->it[k].lit) { quad *q = &s->it[k].q; q->lx = g.lx; q->ly = g.ly; q->lw = g.lw; q->lh = g.lh; } lm.g = 0; }
+    if (titled == 1) title_fog(32766, title_low); titled = 0;
     qsort(s->it, (size_t)s->n, sizeof *s->it, by_z); widen(s); say_saved(); qsort(s->it, (size_t)s->n, sizeof *s->it, by_z); s->when = SDL_GetTicksNS();
-    { extern int g_items; if (g_items) { g_items = 0; fprintf(stderr, "view %g..%g panels %d %d open %d\n", vl, vr, panel[0], panel[1], g_panels); for (int k = 0; k < s->n; k++) { item *i = &s->it[k]; quad *q = &i->q; if (!i->world) fprintf(stderr, "item z %d pipe %d mode %g at %g %g size %g %g opacity %.2f colour %.2f %.2f %.2f clip %g %g %g %g scale %g src %g %g %g\n", i->z, i->pipe, q->mode, q->x, q->y, q->w, q->h, q->a, q->r, q->g, q->b, i->clip[0], i->clip[1], i->clip[2], i->clip[3], q->scale, q->layer, q->sx, q->sy); } } }
+    { extern int g_items; if (g_items) { g_items--; fprintf(stderr, "view %g..%g panels %d %d open %d\n", vl, vr, panel[0], panel[1], g_panels); for (int k = 0; k < s->n; k++) { item *i = &s->it[k]; quad *q = &i->q; if (!i->world) fprintf(stderr, "item z %d pipe %d mode %g at %g %g size %g %g opacity %.2f colour %.2f %.2f %.2f clip %g %g %g %g scale %g src %g %g %g\n", i->z, i->pipe, q->mode, q->x, q->y, q->w, q->h, q->a, q->r, q->g, q->b, i->clip[0], i->clip[1], i->clip[2], i->clip[3], q->scale, q->layer, q->sx, q->sy); } } }
     { int open = 0, nb = 0; float by[16][2]; for (int k = 0; k < s->n; k++) { item *i = &s->it[k]; quad *q = &i->q; if (i->world || i->tip || q->mode == M_SHADOW) continue;       /* a panel, menu or question: something large above the bar; the menu's buttons are 269 x 39 */
         if (q->mode == M_SOLID) { if (q->a < 1 && q->w >= 800 && q->h >= 600) open = 1; continue; }
         if (i->clip[2] - i->clip[0] >= 100 && q->w >= 150 && q->w <= 330 && q->h >= 28 && q->h <= 60 && q->y < 450 && nb < 16) { by[nb][0] = q->x + q->w/2; by[nb++][1] = q->y + q->h/2; }

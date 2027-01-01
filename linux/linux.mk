@@ -3,12 +3,12 @@ DOCKER ?= docker
 LIMAGE  = Throne_of_Darkness-x86_64.AppImage
 LINNO   = ../work/src/inno/linux/innoextract-1.9-linux
 # The build machine sees none of the Mac's folders: these go into its volume "tod-src", which keeps the objects between builds.
-LSRC    = $(addprefix recomp/,LICENSE Makefile app.mk ports.mk recomplauncher.json generated runtime launcher linux assets third_party tools/achlic.sh build/shaders.h build/linux/throne.png) work/src/inno/linux
+LSRC    = $(addprefix recomp/,LICENSE Makefile app.mk ports.mk recomplauncher.json generated runtime launcher linux assets third_party tools/achlic.sh build/shaders.h build/sides.h build/linux/throne.png) work/src/inno/linux
 LRUN    = --rm --platform linux/amd64 -v tod-src:/src tod-linux
 LOBJ    = $(GENSRC:generated/%.c=build/linux/gen_%.o) $(RUN:%=build/linux/%.o) $(ACHOBJ:%=build/linux/ach_%)
 LFLAGS  = $(COMMON) -O1 -g0 -std=gnu17 -D_GNU_SOURCE -I/opt/tod/include
 LLIBS   = -L/opt/tod/lib -lSDL3 -lavformat -lavcodec -lswresample -lswscale -lavutil -lm -lpthread -ldl -Wl,-rpath,/opt/tod/lib
-linux: build/shaders.h build/icon.icns $(MODEL)
+linux: build/shaders.h build/sides.h build/icon.icns $(MODEL)
 	mkdir -p build/linux "$(GAMES)/RECOMP_LINUX"
 	cp build/icon.iconset/icon_256x256.png build/linux/throne.png
 	cd .. && COPYFILE_DISABLE=1 tar --no-xattrs --exclude '._*' --exclude .DS_Store -cf - $(LSRC) | $(DOCKER) run -i $(LRUN) sh -c 'tar xf - -C /src --no-same-owner && cd /src/recomp && make -j4 linux-inside'

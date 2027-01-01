@@ -81,8 +81,8 @@ static void save(const char *p) {
     if (both) SDL_UnlockMutex(fm);
 }
 /* Tests: RC_CTL=file, lines appended to the file are carried out in order: shot PNG | key NAME [ms] | text WORDS | move X Y | click X Y [button] | down/up X Y [button]
-   | go LEVEL POINT, go LEVEL X Y (moves the party there, 1.2.18 only) | heal 1 (full health and ki in every tick), heal 2 (and top attributes) | wait ms | speed N | peek ADDR | poke ADDR VAL | say WORDS | items | stack | quit */
-int g_items;                            /* the next picture's parts, except the world, go to the log */
+   | go LEVEL POINT, go LEVEL X Y (moves the party there, 1.2.18 only) | heal 1 (full health and ki in every tick), heal 2 (and top attributes) | wait ms | speed N | peek ADDR | poke ADDR VAL | say WORDS | items [how many pictures] | stack | quit */
+int g_items;                            /* the next pictures' parts, except the world, go to the log */
 /* pad BUTTON 0|1, stick l|r X Y, trigger l|r V (percent): a made-up controller */
 static SDL_Joystick *test_pad;
 static void make_pad(void) { if (test_pad) return; SDL_VirtualJoystickDesc d; SDL_INIT_INTERFACE(&d); d.type = SDL_JOYSTICK_TYPE_GAMEPAD; d.naxes = SDL_GAMEPAD_AXIS_COUNT; d.nbuttons = SDL_GAMEPAD_BUTTON_COUNT; d.name = "Test pad"; test_pad = SDL_OpenJoystick(SDL_AttachVirtualJoystick(&d)); if (!test_pad) fprintf(stderr, "ctl: %s\n", SDL_GetError());
@@ -109,7 +109,7 @@ static void control(void) {
         else if (sscanf(l, "pad %499s %d", s, &x) == 2) { make_pad(); SDL_SetJoystickVirtualButton(test_pad, SDL_GetGamepadButtonFromString(s), x != 0); }
         else if (sscanf(l, "stick %1s %d %d", s, &x, &y) == 3) { make_pad(); int o = *s == 'r' ? SDL_GAMEPAD_AXIS_RIGHTX : SDL_GAMEPAD_AXIS_LEFTX; SDL_SetJoystickVirtualAxis(test_pad, o, (Sint16)(x*32767/100)); SDL_SetJoystickVirtualAxis(test_pad, o + 1, (Sint16)(y*32767/100)); }
         else if (sscanf(l, "trigger %1s %d", s, &x) == 2) { make_pad(); SDL_SetJoystickVirtualAxis(test_pad, *s == 'r' ? SDL_GAMEPAD_AXIS_RIGHT_TRIGGER : SDL_GAMEPAD_AXIS_LEFT_TRIGGER, (Sint16)(x*655 - 32768)); }
-        else if (!strncmp(l, "items", 5)) g_items = 1;
+        else if (!strncmp(l, "items", 5)) g_items = atoi(l + 5) > 1 ? atoi(l + 5) : 1;
         else if (!strncmp(l, "say ", 4)) fprintf(stderr, "ctl: %s", l + 4);
         else if (sscanf(l, "heal %d", &x) == 1) { extern int g_heal; g_heal = x; }
         else if (!strncmp(l, "go ", 3)) { extern char g_go[200]; snprintf(g_go, sizeof g_go, "%s", l + 3); }

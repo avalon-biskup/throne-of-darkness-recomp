@@ -16,7 +16,7 @@
     }
   ],
   "prepare": {
-    "program": ["Throne of Darkness.app", "Throne-of-Darkness-1.0.0-linux-x86_64.AppImage", "Throne of Darkness.exe"],
+    "program": ["Throne of Darkness.app", "Throne-of-Darkness-1.0.1-linux-x86_64.AppImage", "Throne of Darkness.exe"],
     "args": ["--prepare", "--game={input:game}"],
     "label": "Copying the game files (about 1.2 GB)",
     "done": ["{data}/Game/imported.txt"],
@@ -32,7 +32,7 @@
     ]
   },
   "start": {
-    "program": ["Throne of Darkness.app", "Throne-of-Darkness-1.0.0-linux-x86_64.AppImage", "Throne of Darkness.exe"],
+    "program": ["Throne of Darkness.app", "Throne-of-Darkness-1.0.1-linux-x86_64.AppImage", "Throne of Darkness.exe"],
     "args": ["--play"],
     "opens": "game"
   },

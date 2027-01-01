@@ -15,6 +15,7 @@ build/win/ach_%.o: %.c | build/win
 build/win/%.o: runtime/%.c runtime/*.h | build/win
 	$(WCC) $(WFLAGS) -Ibuild -Wall -Wno-unused-function -Wno-misleading-indentation -Wno-unused-result -c $< -o $@
 build/win/gpu.o: build/shaders.h
+build/win/sps.o: build/sides.h
 build/win/icon.ico: build/icon.icns win/ico.py | build/win
 	python3 win/ico.py build/icon.iconset $@
 build/win/app.o: win/app.rc win/app.manifest build/win/icon.ico
