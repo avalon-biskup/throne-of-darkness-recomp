@@ -1,0 +1,22 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Throne of Darkness",
+  "wikidata": "Q3525986",
+  "system": "PC (Windows)",
+  "type": "recomp",
+  "original": {
+    "revision": "GOG 1.2.18",
+    "files": [
+      { "name": "Throne.exe", "sha1": "8994ca44bf27fc8a6ac9c2b89cd2272856facc86", "crc32": "b7b772c1", "size": 4872952 },
+      { "name": "HMG_KERNEL.dll", "sha1": "bac45f023ca779206ad4ddfd9e077b25f7aabbfe", "crc32": "84d646d1", "size": 245760 },
+      { "name": "HMG_SPS_Plus.dll", "sha1": "e87e1385f055cce4aa2da6ab1418caf752ae5939", "crc32": "29d5b24f", "size": 159744 }
+    ]
+  },
+  "project": "Throne of Darkness Recomp",
+  "status": "released",
+  "targets": ["Windows", "Linux", "macOS"],
+  "approach": "Static recompilation of the x86 code to C, with a native runtime (SDL3: Metal, Direct3D 12, Vulkan)",
+  "maintainers": [{ "name": "avalon-biskup", "link": "https://github.com/avalon-biskup" }],
+  "launchers": [{ "path": "recomplauncher.json", "format": "RecompLauncher" }],
+  "notes": "Needs GOG's version 1.2.18: its installer, or the folder of the installed game. Widescreen, smooth motion and a redrawn interface. Most testing was on macOS; Windows and Linux have not been tried on real PCs yet, and nobody has finished the game from start to end with it. Controllers are experimental."
+}
