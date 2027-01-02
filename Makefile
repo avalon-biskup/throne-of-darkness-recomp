@@ -1,6 +1,6 @@
 GAME   ?= ../work/gog/app
 CC      = clang
-VERSION = 1.0.1
+VERSION = 1.1.0
 COMMON  = -fno-strict-aliasing -fwrapv -ffp-contract=off -Iruntime -Igenerated
 # macOS 15 or later; tools/libs.sh builds SDL3 and FFmpeg for that in libs/mac
 MACMIN  = -arch arm64 -mmacosx-version-min=15.0
@@ -9,7 +9,7 @@ PKG     = PKG_CONFIG_LIBDIR=libs/mac/lib/pkgconfig pkg-config
 SDLC   := $(shell $(PKG) --cflags sdl3 libavformat libavcodec libswresample libswscale libavutil)
 SDLL   := $(shell $(PKG) --libs sdl3 libavformat libavcodec libswresample libswscale libavutil)
 GENSRC  = $(wildcard generated/*.c)
-RUN     = main lot sps gpu kernel user ddraw video mss bink net pad quests art
+RUN     = main lot sps morph gpu kernel user ddraw video mss bink net pad quests art
 OBJ     = $(GENSRC:generated/%.c=build/gen/%.o) $(RUN:%=build/%.o)
 # Recomp Achievements
 ACH     = third_party/rl-achievements/sdk
@@ -29,6 +29,8 @@ build/ach_%.o: %.c Makefile | build
 	$(CC) $(MACMIN) $(ACHF) -c $< -o $@
 build/%.o: runtime/%.c runtime/*.h Makefile | build
 	$(CC) $(CFLAGS) $(SDLC) -Ibuild -Wall -Wno-unused-function -c $< -o $@
+build/morph.o: runtime/morph.c runtime/morph.h Makefile | build
+	$(CC) $(CFLAGS) -O3 -ffast-math -Wall -c $< -o $@
 build/gpu.o: build/shaders.h
 build/sps.o: build/sides.h
 # the title screen's sides, kept in the program

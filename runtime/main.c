@@ -183,7 +183,7 @@ void runtime_init(void) {
 #else
     g_mem = mmap(0, 1ull << 32, PROT_NONE, MAP_PRIVATE|MAP_ANON|MAP_NORESERVE, -1, 0); if (g_mem == MAP_FAILED) { perror("mmap"); exit(1); }
     static u8 alt[1 << 16]; stack_t ss = {.ss_sp = alt, .ss_size = sizeof alt}; sigaltstack(&ss, 0);
-    struct sigaction sa = {0}; sa.sa_sigaction = on_fault; sa.sa_flags = SA_SIGINFO|SA_ONSTACK; sigaction(SIGSEGV, &sa, 0); sigaction(SIGBUS, &sa, 0);
+    struct sigaction sa = {0}; sa.sa_sigaction = on_fault; sa.sa_flags = SA_SIGINFO|SA_ONSTACK; sigaction(SIGSEGV, &sa, 0); sigaction(SIGBUS, &sa, 0); signal(SIGPIPE, SIG_IGN);       /* another player is gone: send() says so */
 #endif
     for (u32 k = 0; k < rc_module_count; k++) load(k);
     mu = SDL_CreateMutex(); turn_c = SDL_CreateCondition(); sig_c = SDL_CreateCondition();

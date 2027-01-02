@@ -14,6 +14,8 @@ build/win/ach_%.o: %.c | build/win
 	$(WCC) $(ACHF) -c $< -o $@
 build/win/%.o: runtime/%.c runtime/*.h | build/win
 	$(WCC) $(WFLAGS) -Ibuild -Wall -Wno-unused-function -Wno-misleading-indentation -Wno-unused-result -c $< -o $@
+build/win/morph.o: runtime/morph.c runtime/morph.h | build/win
+	$(WCC) $(WFLAGS) -O3 -ffast-math -Wall -Wno-misleading-indentation -c $< -o $@
 build/win/gpu.o: build/shaders.h
 build/win/sps.o: build/sides.h
 build/win/icon.ico: build/icon.icns win/ico.py | build/win

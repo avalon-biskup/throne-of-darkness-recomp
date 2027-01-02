@@ -8,3 +8,4 @@ void gpu_soft(const u16 *p, int w, int h);          /* show this RGB565 picture 
 void gpu_view(int w, int h, float *s, float *x, float *y);
 void gpu_present(float mx, float my);
 int gpu_shot(const char *path, int w, int h, float mx, float my);
+double gpu_bench(int n, int w, int h, double *worst);

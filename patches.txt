@@ -18,6 +18,11 @@ wrap 100011f0   # Processor::Process
 wrap 43e950
 wrap 41c9e0   # things standing in the world, by cells of 800 x 600
 wrap 42c170
+wrap 402790   # what flies, burns or falls: spells, arrows, the dying
+wrap 402800
+wrap 401840
+wrap 401f60
+wrap 5caa10
 wrap 401e30
 wrap 4ac200   # from a place on the screen to one in the world: the mouse (runtime/sps.c)
 

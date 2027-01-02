@@ -17,6 +17,8 @@ linux: build/shaders.h build/sides.h build/icon.icns $(MODEL)
 	cp build/linux/$(LIMAGE) "$(GAMES)/RECOMP_LINUX/Throne-of-Darkness-$(VERSION)-linux-x86_64.AppImage"
 build/linux/gen_%.o: generated/%.c runtime/recomp.h
 	gcc $(LFLAGS) -w -c $< -o $@
+build/linux/morph.o: runtime/morph.c runtime/morph.h
+	gcc $(LFLAGS) -O3 -ffast-math -Wall -Wno-misleading-indentation -c $< -o $@
 # shaders.h is made on the Mac and sent along
 build/linux/ach_%.o: %.c
 	gcc $(ACHF) -D_GNU_SOURCE -c $< -o $@

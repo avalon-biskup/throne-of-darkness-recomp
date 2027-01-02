@@ -292,7 +292,7 @@ API(RegQueryValueExA) { U char l[4096]; char *v = reg_find(reg_key(a[0]), a[1] ?
     if (a[4]) { if (L32(m, a[5]) < n) { W32(m, a[5], n); return 234; } for (u32 j = 0; j < n; j++) { u32 b; sscanf(v + 2*j, "%2x", &b); m[a[4]+j] = (u8)b; } } if (a[5]) W32(m, a[5], n); return 0; }
 API(RegSetValueExA) { U char p[1100], q[1110], l[4096], want[600]; snprintf(p, sizeof p, "%s/registry.txt", g_user); snprintf(q, sizeof q, "%s.new", p); snprintf(want, sizeof want, "%s|%s|", reg_key(a[0]), a[1] ? STR(a[1]) : "");
     FILE *i = fopen(p, "r"), *o = fopen(q, "w"); if (!o) return 5; if (i) { while (fgets(l, sizeof l, i)) if (strncasecmp(l, want, strlen(want))) fputs(l, o); fclose(i); }
-    fprintf(o, "%s%u|", want, a[3]); for (u32 k = 0; k < a[5] && k < 1900; k++) fprintf(o, "%02x", m[a[4]+k]); fputc('\n', o); fclose(o); remove(p); rename(q, p); return 0; }
+    fprintf(o, "%s%u|", want, a[3]); for (u32 k = 0; k < a[5] && k < 1900; k++) fprintf(o, "%02x", m[a[4]+k]); fputc('\n', o); int bad = ferror(o); if (fclose(o)) bad = 1; if (bad || !SDL_RenamePath(q, p)) { remove(q); return 5; } return 0; }       /* the old file stays until the new one is whole */
 API(MessageBoxA) { U fprintf(stderr, "[message box] %s: %s\n", a[2] ? STR(a[2]) : "", a[1] ? STR(a[1]) : ""); if (g_verbose) report(c); if (!getenv("TOD_HEADLESS")) app_error(a[1] ? STR(a[1]) : ""); return 1; }
 API(MessageBoxW) { U char t[1000], h[200]; narrow(m, a[1], t, sizeof t); fprintf(stderr, "[message box] %s: %s\n", narrow(m, a[2], h, sizeof h), t); if (g_verbose) report(c); app_error(t); return 1; }
 API(wsprintfA) { U

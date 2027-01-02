@@ -111,8 +111,9 @@ characters and scenery are smooth.
 
 ### Smooth motion
 
-The game moves in steps. Here, extra pictures are drawn between every two of them, with the view, characters and objects part of the way.
-Walking and fighting look fluid, and the game plays at exactly the same speed.
+The game moves in steps, about 18 each second. Here, extra pictures are drawn between every two of them, with the view, characters and objects
+part of the way. New poses are made between the original drawings of walking and fighting characters, their shadows, flames and spells.
+The game plays at exactly the same speed. When an arm or a sword moves very far in one step, the original drawings are shown instead.
 
 ### Your choice
 

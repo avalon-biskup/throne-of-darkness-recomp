@@ -63,7 +63,7 @@ int gpu_init(SDL_Window *w) {
         if (!pipe_[k]) return bad("pipeline");
     }
     SDL_ReleaseGPUShader(dev, v); SDL_ReleaseGPUShader(dev, f);
-    atlas = texture(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, PAGE, PAGE, LAYERS, SDL_GPU_TEXTUREUSAGE_SAMPLER, 0); big = texture(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, BPAGE, BPAGE, BLAYERS, SDL_GPU_TEXTUREUSAGE_SAMPLER, 0); lights = texture(SDL_GPU_TEXTUREFORMAT_R8_UNORM, LW, LH, 1, SDL_GPU_TEXTUREUSAGE_SAMPLER, 0);
+    atlas = texture(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, PAGE, PAGE, LAYERS, SDL_GPU_TEXTUREUSAGE_SAMPLER, 0); big = texture(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, BPAGE, BPAGE, g_blayers, SDL_GPU_TEXTUREUSAGE_SAMPLER, 0); lights = texture(SDL_GPU_TEXTUREFORMAT_R8_UNORM, LW, LH, 1, SDL_GPU_TEXTUREUSAGE_SAMPLER, 0);
     smp = SDL_CreateGPUSampler(dev, &(SDL_GPUSamplerCreateInfo){.min_filter = SDL_GPU_FILTER_LINEAR, .mag_filter = SDL_GPU_FILTER_LINEAR, .address_mode_u = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE, .address_mode_v = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE}); return atlas && big && lights && smp ? 1 : bad("textures");
 }
 static scene *cs; static double tick = 1000.0/18; static Uint64 lastwhen; static u32 *soft; static int softw, softh, softnew, usesoft;
@@ -83,29 +83,32 @@ static void grids(SDL_GPUCopyPass *cp, scene *s) {
 /* Where the game's 800 x 600 picture lies in a picture of w x h. */
 void gpu_view(int w, int h, float *s, float *x, float *y) { float gw = usesoft ? (float)softw : 800, gh = usesoft ? (float)softh : 600; *s = SDL_min((float)w/gw, (float)h/gh); *x = ((float)w - gw**s)/2; *y = ((float)h - gh**s)/2; }
 typedef struct { int first, n, pipe, clip, free; float c[4]; } batch;     /* clip: to the 800 x 600 picture; free: anywhere (the pointer) */
+/* tests: no newer picture from the game; the shader takes no short cuts; the moment between two steps of the game */
+int g_hold, g_slow; float g_testt = -1;
 static SDL_GPUTexture *draw(SDL_GPUCommandBuffer *cb, int w, int h, float mousex, float mousey) {
     g_vis = SDL_clamp(((float)w*600/(float)h - 800)/2, 0, (float)g_ext);
     static batch *bt; static int capb; int nb = 0; static quad *qs; static int capq; int nq = 0;
     if (w != tw || h != th) { if (ms) SDL_ReleaseGPUTexture(dev, ms); if (flat) SDL_ReleaseGPUTexture(dev, flat); tw = w; th = h; ms = aa ? texture(fmt, w, h, 1, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, aa) : 0; flat = texture(fmt, w, h, 1, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER, 0); }
-    SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cb); scene_lock(); scene *s = scene_take(); upload *u; int n = scene_uploads(&u); pointer pt = *scene_pointer(); scene_unlock();
+    SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cb); scene_lock(); scene *s = g_hold ? 0 : scene_take(); scene_poses(s ? s : cs); upload *u; int n = scene_uploads(&u); pointer pt = *scene_pointer(); scene_unlock();
     if (s) { cs = s; usesoft = 0; double d = (double)(s->when - lastwhen)/1e6; lastwhen = s->when; if (d > 25 && d < 120) tick += (d - tick)*.1; }
     send(cp, u, n); for (int k = 0; k < n; k++) free(u[k].px); free(u); if (s) { send(cp, s->up, s->nup); grids(cp, s); }
     if (usesoft && softnew) { softnew = 0; send(cp, &(upload){DYN, 1, 1, softw, softh, soft}, 1); }
     if (capq < (cs ? cs->n : 0) + 8) { capq = (cs ? cs->n : 0) + 512; qs = realloc(qs, (size_t)capq*sizeof *qs); bt = realloc(bt, (size_t)(capb = capq)*sizeof *bt); }
     if (usesoft) { qs[nq++] = (quad){0, 0, (float)softw, (float)softh, 1, 1, (float)softw, (float)softh, .a = 1, .lx = 1, .layer = DYN, .scale = 1}; bt[nb++] = (batch){0, 1, P_OVER, 0}; }
-    else if (cs) { float t = (float)((double)(SDL_GetTicksNS() - cs->when)/1e6/tick); t = t > 1 || !g_smooth ? 1 : t;
+    else if (cs) { float t = (float)((double)(SDL_GetTicksNS() - cs->when)/1e6/tick); t = t > 1 || !g_smooth ? 1 : t; if (g_testt >= 0) t = g_testt;
         static int s_log = -1; if (s_log < 0) s_log = getenv("RC_TRACK") != 0; int trk = -1; if (s_log) for (int k = 0; k < cs->n; k++) if (cs->it[k].world && cs->it[k].q.sw == 40 && cs->it[k].q.sh == 59) { trk = k; break; }
-        for (int k = 0; k < cs->n; k++) { item *i = &cs->it[k]; quad q = i->q; q.x += i->dx*(1 - t); q.y += i->dy*(1 - t);
+        for (int k = 0; k < cs->n; k++) { item *i = &cs->it[k]; quad q = i->q; if (i->pose && t < .875f) q = cs->ps[i->pose - 1].q[(int)(t*4 + .5f)]; q.x += i->dx*(1 - t); q.y += i->dy*(1 - t);
+            float c[4]; memcpy(c, i->clip, 16); if (i->panel) { float d = i->dx*(1 - t); if (i->panel != 1 || c[0] > -g_vis + .01f) c[0] += d; if (i->panel != 2 || c[2] < 800 + g_vis - .01f) c[2] += d; }
             if (k == trk && s_log) fprintf(stderr, "track %.1f ms x %.2f\n", (double)SDL_GetTicksNS()/1e6, q.x);
-            int clip = !i->world; if (clip && (i->clip[2] <= i->clip[0] || i->clip[3] <= i->clip[1])) continue;
-            if (!nb || bt[nb-1].pipe != i->pipe || bt[nb-1].clip != clip || (clip && memcmp(bt[nb-1].c, i->clip, 16))) { bt[nb] = (batch){nq, 0, i->pipe, clip}; memcpy(bt[nb++].c, i->clip, 16); } qs[nq++] = q; bt[nb-1].n++; }
+            int clip = !i->world; if (clip && (c[2] <= c[0] || c[3] <= c[1])) continue;
+            if (!nb || bt[nb-1].pipe != i->pipe || bt[nb-1].clip != clip || (clip && memcmp(bt[nb-1].c, c, 16))) { bt[nb] = (batch){nq, 0, i->pipe, clip}; memcpy(bt[nb++].c, c, 16); } qs[nq++] = q; bt[nb-1].n++; }
         if (pt.on && mousex > -9999) { bt[nb++] = (batch){nq, pt.n, P_OVER, 0, 1}; for (int k = 0; k < pt.n; k++) { quad q = pt.q[k]; q.x += mousex; q.y += mousey; qs[nq++] = q; } } }
     if (nq) { if (nq > vcap) { if (vb) { SDL_ReleaseGPUBuffer(dev, vb); SDL_ReleaseGPUTransferBuffer(dev, vt); } vcap = nq + 1024; vb = SDL_CreateGPUBuffer(dev, &(SDL_GPUBufferCreateInfo){SDL_GPU_BUFFERUSAGE_VERTEX, (Uint32)vcap*sizeof(quad), 0}); vt = SDL_CreateGPUTransferBuffer(dev, &(SDL_GPUTransferBufferCreateInfo){SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, (Uint32)vcap*sizeof(quad), 0}); }
         memcpy(SDL_MapGPUTransferBuffer(dev, vt, true), qs, (size_t)nq*sizeof(quad)); SDL_UnmapGPUTransferBuffer(dev, vt); SDL_UploadToGPUBuffer(cp, &(SDL_GPUTransferBufferLocation){vt, 0}, &(SDL_GPUBufferRegion){vb, 0, (Uint32)nq*sizeof(quad)}, true); }
     SDL_EndGPUCopyPass(cp);
-    float sc, ox, oy; gpu_view(w, h, &sc, &ox, &oy); float view[4] = {2*sc/(float)w, -2*sc/(float)h, 2*ox/(float)w - 1, 1 - 2*oy/(float)h}, opt[4] = {(float)(g_smooth != 0)};
+    float sc, ox, oy; gpu_view(w, h, &sc, &ox, &oy); float view[4] = {2*sc/(float)w, -2*sc/(float)h, 2*ox/(float)w - 1, 1 - 2*oy/(float)h}, opt[4] = {(float)(g_smooth != 0), (float)g_slow};
     SDL_PushGPUVertexUniformData(cb, 0, view, 16); SDL_PushGPUFragmentUniformData(cb, 0, opt, 16);
-    SDL_GPURenderPass *rp = SDL_BeginGPURenderPass(cb, &(SDL_GPUColorTargetInfo){.texture = ms ? ms : flat, .load_op = SDL_GPU_LOADOP_CLEAR, .clear_color = {0, 0, 0, 1}, .store_op = ms ? SDL_GPU_STOREOP_RESOLVE : SDL_GPU_STOREOP_STORE, .resolve_texture = ms ? flat : 0, .cycle = true, .cycle_resolve_texture = ms != 0}, 1, 0);
+    SDL_GPURenderPass *rp = SDL_BeginGPURenderPass(cb, &(SDL_GPUColorTargetInfo){.texture = ms ? ms : flat, .load_op = SDL_GPU_LOADOP_CLEAR, .clear_color = {0, 0, 0, 1}, .store_op = ms ? SDL_GPU_STOREOP_RESOLVE : SDL_GPU_STOREOP_STORE, .resolve_texture = ms ? flat : 0, .cycle = false}, 1, 0);
     if (nq) { SDL_BindGPUVertexBuffers(rp, 0, &(SDL_GPUBufferBinding){vb, 0}, 1);
         for (int k = 0; k < nb; k++) { SDL_BindGPUGraphicsPipeline(rp, pipe_[bt[k].pipe]); SDL_BindGPUFragmentSamplers(rp, 0, (SDL_GPUTextureSamplerBinding[]){{atlas, smp}, {lights, smp}, {big, smp}}, 3);
             float e = bt[k].clip ? 0 : (float)g_ext, x0 = SDL_max(ox - e*sc, 0), x1 = SDL_min(ox + (800 + e)*sc, (float)w); SDL_Rect r = {(int)x0, (int)oy, (int)SDL_ceilf(x1) - (int)x0, (int)SDL_ceilf(600*sc)};
@@ -118,6 +121,10 @@ void gpu_present(float mx, float my) {
     SDL_GPUCommandBuffer *cb = SDL_AcquireGPUCommandBuffer(dev); SDL_GPUTexture *sw; Uint32 w, h; if (!cb) return; if (!SDL_WaitAndAcquireGPUSwapchainTexture(cb, window, &sw, &w, &h) || !sw) { SDL_SubmitGPUCommandBuffer(cb); SDL_Delay(8); return; }
     SDL_GPUTexture *t = draw(cb, (int)w, (int)h, mx, my); SDL_BlitGPUTexture(cb, &(SDL_GPUBlitInfo){.source = {.texture = t, .w = w, .h = h}, .destination = {.texture = sw, .w = w, .h = h}, .load_op = SDL_GPU_LOADOP_DONT_CARE}); SDL_SubmitGPUCommandBuffer(cb);
 }
+/* Tests: n pictures as they are made for the screen, two on their way at a time; milliseconds each, and the slowest. */
+double gpu_bench(int n, int w, int h, double *worst) { SDL_GPUFence *f[2] = {0}; Uint64 t0 = SDL_GetTicksNS(), last = t0; *worst = 0;
+    for (int k = 0; k < n; k++) { SDL_GPUCommandBuffer *cb = SDL_AcquireGPUCommandBuffer(dev); draw(cb, w, h, 400, 300); if (f[k & 1]) { SDL_WaitForGPUFences(dev, true, &f[k & 1], 1); SDL_ReleaseGPUFence(dev, f[k & 1]); } f[k & 1] = SDL_SubmitGPUCommandBufferAndAcquireFence(cb); Uint64 t = SDL_GetTicksNS(); if (k > 5) *worst = SDL_max(*worst, (double)(t - last)/1e6); last = t; }
+    for (int k = 0; k < 2; k++) if (f[k]) { SDL_WaitForGPUFences(dev, true, &f[k], 1); SDL_ReleaseGPUFence(dev, f[k]); } return (double)(SDL_GetTicksNS() - t0)/1e6/n; }
 /* Tests: the picture as a file. */
 int gpu_shot(const char *path, int w, int h, float mx, float my) {
     SDL_GPUCommandBuffer *cb = SDL_AcquireGPUCommandBuffer(dev); SDL_GPUTexture *t = draw(cb, w, h, mx, my), *r = texture(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, w, h, 1, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER, 0);

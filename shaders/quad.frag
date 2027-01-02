@@ -19,7 +19,6 @@ void edge(float w, float a, float b, float c, float d, float e) {      // which 
     float ec = e - c, ca = c - a; m = max(abs(ec), abs(ca)); float dy = e - a; dir.y += dy*w; l = m > 0 ? clamp(abs(dy)/m, 0, 1) : 0; len += l*l*w;
 }
 void main() {
-    float L = light();
     if (misc.y == 1) { col = tint; gl_SampleMask[0] = 15; return; }
     vec2 dx = dFdx(uv), dy = dFdy(uv);
     vec2 p = uv - .5; ivec2 o = ivec2(floor(p)); vec2 f = p - vec2(o); vec4 c[16]; float m = 0, soft = 0; vec4 r;
@@ -28,6 +27,10 @@ void main() {
         r /= 9; m = 1; soft = 1; }
     else if (opt.x == 0) { r = get(ivec2(floor(uv))); m = 1; soft = 1; }
     else {
+        // Nothing at all in the four nearest pixels: nothing to see here, and no need for the rest. The neighbours on the screen must agree, they want the slope of m.
+        if (opt.y == 0) {
+        vec4 n = max(max(get(o), get(o + ivec2(1, 0))), max(get(o + ivec2(0, 1)), get(o + ivec2(1, 1)))); float full = max(max(n.r, n.g), max(n.b, n.a)) > 0 ? 1 : 0;
+        if (full + abs(dFdxFine(full)) + abs(dFdyFine(full)) == 0) discard; }
         vec4 wx = spline(f.x), wy = spline(f.y);
         // Written out, no array read by a loop's counter: a Direct3D compiler (vkd3d's) gets that wrong.
         float l[16];
@@ -50,6 +53,7 @@ void main() {
     if (soft == 0) { mask = (e + gx*-.125 + gy*-.375 > 0 ? 1 : 0) | (e + gx*.375 + gy*-.125 > 0 ? 2 : 0) | (e + gx*-.375 + gy*.125 > 0 ? 4 : 0) | (e + gx*.125 + gy*.375 > 0 ? 8 : 0); if (mask == 0) discard; }
     gl_SampleMask[0] = mask;
     if (misc.y == 2) { col = vec4(tint.rgb*r.a, r.a); return; }    // shadow
+    float L = light();
     vec3 k = min(r.rgb*mul*L + tint.rgb*r.a, vec3(1));
     col = vec4(k, r.a)*tint.a;
 }

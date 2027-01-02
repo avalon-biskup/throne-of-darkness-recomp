@@ -3,13 +3,13 @@
 #include "scene.h"
 #include "gpu.h"
 static SDL_Window *win; static int headless, gpu;
-static SDL_Mutex *fm; static u16 *frame; static int fw = 640, fh = 480; static u32 frames, shown; static u64 lastscene; static _Atomic int wide;     /* the world is shown: the mouse may leave the 800 pixels */
+static SDL_Mutex *fm; static u16 *frame; static int fw = 640, fh = 480; static u32 frames, shown; static u64 lastscene; static u32 plain; static _Atomic int wide;     /* the world is shown: the mouse may leave the 800 pixels */
 static _Atomic int mx, my, hx; /* hx: on the wide screen */ static _Atomic u8 vkey[256];
 void sps_report(void); void clock_speed(double v); void test_ended(void);
 void video_frame(const u8 *bits, int w, int h, int pitch) {
     SDL_LockMutex(fm); if (!frame || w != fw || h != fh) { free(frame); frame = malloc((size_t)(w*h*2)); fw = w; fh = h; }
     for (int y = 0; y < h; y++) memcpy(frame + y*w, bits + y*pitch, (size_t)w*2);
-    frames++; int p = scene_publish(); if (p) { lastscene = SDL_GetTicks(); wide = p > 1; } SDL_UnlockMutex(fm);
+    frames++; int p = scene_publish(); if (p) { lastscene = SDL_GetTicks(); wide = p > 1; plain = 0; } else plain++; SDL_UnlockMutex(fm);
 }
 int key_down(u32 vk) { return vk < 256 && vkey[vk]; }
 void mouse_pos(int *x, int *y) { *x = mx; *y = my; }
@@ -70,7 +70,8 @@ static void event(SDL_Event *e) {
         default: pad_event(e);
     }
 }
-static void refresh(void) { SDL_LockMutex(fm); if (frame && shown != frames && SDL_GetTicks() - lastscene > 200) { gpu_soft(frame, fw, fh); } shown = frames; SDL_UnlockMutex(fm); }
+static void refresh(void) { SDL_LockMutex(fm); if (!plain) shown = frames;        /* a film, a loading screen; but a single picture after a short stall would flash up in the old shape */
+    if (frame && shown != frames && SDL_GetTicks() - lastscene > (plain > 2 ? 200 : 700)) { gpu_soft(frame, fw, fh); shown = frames; } SDL_UnlockMutex(fm); }
 static void test_size(int *w, int *h) { const char *e = getenv("RC_SIZE"); if (!e || sscanf(e, "%dx%d", w, h) != 2) *w = 1600, *h = 900; }
 static void save(const char *p) {
     int both = getenv("RC_BOTH") != 0; if (both) SDL_LockMutex(fm);        /* both pictures from the same moment */
@@ -81,7 +82,7 @@ static void save(const char *p) {
     if (both) SDL_UnlockMutex(fm);
 }
 /* Tests: RC_CTL=file, lines appended to the file are carried out in order: shot PNG | key NAME [ms] | text WORDS | move X Y | click X Y [button] | down/up X Y [button]
-   | go LEVEL POINT, go LEVEL X Y (moves the party there, 1.2.18 only) | heal 1 (full health and ki in every tick), heal 2 (and top attributes) | wait ms | speed N | peek ADDR | poke ADDR VAL | say WORDS | items [how many pictures] | stack | quit */
+   | go LEVEL POINT, go LEVEL X Y (moves the party there, 1.2.18 only) | heal 1 (full health and ki in every tick), heal 2 (and top attributes) | wait ms | speed N | peek ADDR | poke ADDR VAL | bench LINES (600 pictures of that height, timed) | slow N | versus NAME (the shader with and without short cuts) | burst NAME (one step of the game as five pictures, NAME-0.png to NAME-4.png) | moment T (0 to 1 between two steps, -1: as time goes) | say WORDS | items [how many pictures] | stack | quit */
 int g_items;                            /* the next pictures' parts, except the world, go to the log */
 /* pad BUTTON 0|1, stick l|r X Y, trigger l|r V (percent): a made-up controller */
 static SDL_Joystick *test_pad;
@@ -110,6 +111,11 @@ static void control(void) {
         else if (sscanf(l, "stick %1s %d %d", s, &x, &y) == 3) { make_pad(); int o = *s == 'r' ? SDL_GAMEPAD_AXIS_RIGHTX : SDL_GAMEPAD_AXIS_LEFTX; SDL_SetJoystickVirtualAxis(test_pad, o, (Sint16)(x*32767/100)); SDL_SetJoystickVirtualAxis(test_pad, o + 1, (Sint16)(y*32767/100)); }
         else if (sscanf(l, "trigger %1s %d", s, &x) == 2) { make_pad(); SDL_SetJoystickVirtualAxis(test_pad, *s == 'r' ? SDL_GAMEPAD_AXIS_RIGHT_TRIGGER : SDL_GAMEPAD_AXIS_LEFT_TRIGGER, (Sint16)(x*655 - 32768)); }
         else if (!strncmp(l, "items", 5)) g_items = atoi(l + 5) > 1 ? atoi(l + 5) : 1;
+        else if (sscanf(l, "versus %499s", s) == 1) { extern int g_hold, g_slow; extern float g_testt; char q[520]; g_testt = .5f; for (int k = 0; k < 2; k++) { g_slow = k; snprintf(q, sizeof q, "%s-%d.png", s, k); save(q); g_hold = 1; } double sum[2] = {0}, w; for (int k = 0; k < 12; k++) { g_slow = k & 1; sum[k & 1] += gpu_bench(60, 3840, 2160, &w); } g_slow = g_hold = 0; g_testt = -1; fprintf(stderr, "versus: %.2f ms at 4K, %.2f without short cuts\n", sum[0]/6, sum[1]/6); }
+        else if (sscanf(l, "slow %lf", &v) == 1) { extern int g_slow, g_hold; g_slow = v > 0; g_hold = v >= 0; }        /* 0, 1: the picture stays, with and without short cuts; -1: on */
+        else if (sscanf(l, "bench %lf", &v) == 1) { double worst; refresh(); double a = gpu_bench(600, (int)(v*16/9), (int)v, &worst); fprintf(stderr, "bench %.0f lines: %.2f ms a picture, slowest %.2f\n", v, a, worst); void poses_report(void); poses_report(); }
+        else if (sscanf(l, "burst %499s", s) == 1) { extern float g_testt; extern int g_hold; for (int k = 0; k < 5; k++) { char q[520]; snprintf(q, sizeof q, "%s-%d.png", s, k); g_testt = (float)k/4; save(q); g_hold = 1; } g_hold = 0; g_testt = -1; }
+        else if (sscanf(l, "moment %lf", &v) == 1) { extern float g_testt; g_testt = (float)v; }
         else if (!strncmp(l, "say ", 4)) fprintf(stderr, "ctl: %s", l + 4);
         else if (sscanf(l, "heal %d", &x) == 1) { extern int g_heal; g_heal = x; }
         else if (!strncmp(l, "go ", 3)) { extern char g_go[200]; snprintf(g_go, sizeof g_go, "%s", l + 3); }
@@ -133,9 +139,10 @@ void video_main(void) {
     if (!SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); exit(1); }
     if (!headless) { if (!(win = SDL_CreateWindow("Throne of Darkness", g_ext ? o_height*16/9 : o_height*4/3, o_height, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | (o_full ? SDL_WINDOW_FULLSCREEN : 0)))) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); exit(1); } SDL_HideCursor(); SDL_StartTextInput(win); }
     if (headless) SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1"); pad_init(g_user);
+    g = getenv("RC_ART"); if (g && *g && o_art) art_open(g);        /* before the graphics: it says how much room they need */
     if (gpu && !gpu_init(win)) { app_error("This computer's graphics could not be started."); exit(1); }
     if ((g = getenv("RC_EXT"))) g_ext = atoi(g)/32*32; if ((g = getenv("RC_SMOOTH"))) g_smooth = atoi(g);
-    g = getenv("RC_ART"); if (g && *g && o_art) art_open(g); void quests_init(void), quests_frame(void); quests_init(); guest_main(); const char *q = getenv("RC_QUIT_MS"); u64 end = q ? SDL_GetTicks() + (u64)atoll(q) : ~0ull, last = 0;
+    void quests_init(void), quests_frame(void); quests_init(); guest_main(); const char *q = getenv("RC_QUIT_MS"); u64 end = q ? SDL_GetTicks() + (u64)atoll(q) : ~0ull, last = 0;
     for (;;) {
         SDL_Event e; while (SDL_PollEvent(&e)) if (!headless || e.type == SDL_EVENT_QUIT || (e.type >= SDL_EVENT_GAMEPAD_AXIS_MOTION && e.type <= SDL_EVENT_GAMEPAD_REMOVED && test_pad)) event(&e);
         quests_frame(); if (!headless || test_pad) pad_tick(); control(); if (SDL_GetTicks() > end) { fprintf(stderr, "test run finished, %u pictures\n", frames); sps_report(); quit(0); }

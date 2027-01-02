@@ -4,6 +4,8 @@
 #include "funcs.h"
 #include "words.h"
 #include "sides.h"
+#include "morph.h"
+#include "gpu.h"
 #include <SDL3/SDL.h>
 #define W(x) void f_##x(CPU *restrict c, u8 *restrict m)
 static int st(void) { static int v = -1; if (v < 0) v = getenv("RC_SPS") != 0; return v; }
@@ -16,45 +18,60 @@ void sps_report(void) { for (int k = 0; k < nt; k++) fprintf(stderr, "SPS %7u  %
 
 static int inworld;
 /* ---- the atlas */
-typedef struct { u64 key; u16 layer, x, y, w, h; u16 ramp, tint; u64 gray; } art;       /* ramp: its palette runs evenly from black to tint, as for text */
+typedef struct { u64 key; u16 layer, x, y, w, h; u16 ramp, tint; u64 gray; u32 *px; } art;       /* ramp: its palette runs evenly from black to tint, as for text */
 static art *arts; static u32 nart, capart; static SDL_Mutex *mx; static upload *ups; static int nup, capup;
 static struct { int x, y, row; } pg; static int page;
 static u64 mix(u64 h, const u8 *p, size_t n) { for (; n >= 8; n -= 8, p += 8) { u64 v; memcpy(&v, p, 8); h = (h ^ v)*0x9E3779B97F4A7C15ull; h ^= h >> 29; } if (n) { u64 v = 0; memcpy(&v, p, n); h = (h ^ v ^ n << 56)*0x9E3779B97F4A7C15ull; h ^= h >> 32; } return h; }
 static art *find(u64 key) { if (!capart) { capart = 65536; arts = calloc(capart, sizeof *arts); } u32 k = (u32)(key >> 20) & (capart - 1); while (arts[k].key && arts[k].key != key) k = (k + 1) & (capart - 1); return &arts[k]; }
 static void forget(int layer) {         /* the layer is used anew: rebuild the table without it */
     art *o = arts; arts = calloc(capart, sizeof *arts); nart = 0;
-    for (u32 k = 0; k < capart; k++) if (o[k].key && (layer < 0 || o[k].layer != layer)) { *find(o[k].key) = o[k]; nart++; } free(o);
+    for (u32 k = 0; k < capart; k++) if (o[k].key && (layer < 0 || o[k].layer != layer)) { *find(o[k].key) = o[k]; nart++; } else free(o[k].px); free(o);
 }
 static void push(upload **a, int *n, int *cap, upload u) { if (*n == *cap) *a = realloc(*a, (size_t)(*cap = *cap ? *cap*2 : 64)*sizeof **a); (*a)[(*n)++] = u; }
+static void queue(upload u) { SDL_LockMutex(mx); push(&ups, &nup, &capup, u); SDL_UnlockMutex(mx); }       /* the drawing thread empties it at any time */
 static u32 rgba(u32 c) { u32 r = c >> 11, g = c >> 5 & 63, b = c & 31; return (r << 3 | r >> 2) | (g << 2 | g >> 4) << 8 | (b << 3 | b >> 2) << 16; }
 /* ---- redrawn art: pictures are read and unpacked by a thread of their own; until one is ready the original is shown */
-typedef struct { u64 key; u32 off, size; u16 w, h; u32 state; } packed; static packed *pk; static u32 npk; static FILE *pf; static SDL_Semaphore *pq; static u32 want_[4096]; static _Atomic u32 wh, wt; static struct { int x, y, row; } bg; static int bpage;
+typedef struct { u64 key; u32 off, size; u16 w, h; u32 state; } packed; static packed *pk; static u32 npk; static FILE *pf; static SDL_Semaphore *pq; static u32 want_[4096]; static _Atomic u32 wh, wt; static struct { int x, y, row; } bg; static int bpage; int g_blayers = 2;
+static u32 step = 1;                     /* counts the scenes */
+static u32 bused[8]; static int bnext = -1;              /* the step that last showed each layer of redrawn art; the one that is being emptied */
 static packed *in_pack(u64 key) { u32 a = 0, b = npk; while (a < b) { u32 k = (a + b)/2; if (pk[k].key < key) a = k + 1; else b = k; } return a < npk && pk[a].key == key ? &pk[a] : 0; }
 static packed side_[2];                 /* the title screen's sides */
-/* room for a redrawn picture: the oldest layer is used anew when all are full */
-static void stow(packed *p, u32 *px, int w, int h) {
+/* Room for a redrawn picture. When all layers are full, the one not shown for longest is used anew: its pictures are originals again at once, and when no scene that can still be drawn shows it, it is free.
+   0: not yet, try again after the next step. */
+static int stow(packed *p, u32 *px, int w, int h) {
     SDL_LockMutex(mx); if (bg.x + w + 2 > BPAGE) { bg.x = 0; bg.y += bg.row; bg.row = 0; }
-    if (bg.y + h + 2 > BPAGE) { bpage = (bpage + 1) % BLAYERS; bg.x = bg.y = bg.row = 0; for (u32 k = 0; k < npk + 2; k++) { packed *o = k < npk ? &pk[k] : &side_[k - npk]; if (o->state >= 2 && (o->state >> 2 & 7) == (u32)bpage) o->state = 0; } }
-    p->state = 2 | (u32)bpage << 2 | (u32)(bg.x + 1) << 5 | (u32)(bg.y + 1) << 18; push(&ups, &nup, &capup, (upload){bpage, bg.x + 1, bg.y + 1, w, h, px, 1}); bg.x += w + 2; if (h + 2 > bg.row) bg.row = h + 2; SDL_UnlockMutex(mx); }
-static int unpack(void *x) { (void)x; for (;;) { SDL_WaitSemaphore(pq); packed *p = &pk[want_[wt++ & 4095]]; void *b = malloc(p->size); fseeko(pf, p->off, SEEK_SET); size_t n = fread(b, 1, p->size, pf);
+    if (bg.y + h + 2 > BPAGE) {
+        if (bnext < 0) { for (int k = 0; k < g_blayers; k++) if (k != bpage && (bnext < 0 || bused[k] < bused[bnext])) bnext = k;
+            for (u32 k = 0; k < npk + 2; k++) { packed *o = k < npk ? &pk[k] : &side_[k - npk]; if (o->state >= 2 && (o->state >> 2 & 7) == (u32)bnext) o->state = 0; } }
+        if (bused[bnext] && step - bused[bnext] < 3) { SDL_UnlockMutex(mx); return 0; }
+        bpage = bnext; bnext = -1; bg.x = bg.y = bg.row = 0; }
+    p->state = 2 | (u32)bpage << 2 | (u32)(bg.x + 1) << 5 | (u32)(bg.y + 1) << 18; queue((upload){bpage, bg.x + 1, bg.y + 1, w, h, px, 1}); bg.x += w + 2; if (h + 2 > bg.row) bg.row = h + 2; SDL_UnlockMutex(mx); return 1; }
+#ifdef __APPLE__
+#include <malloc/malloc.h>
+#endif
+static int unpack(void *x) { (void)x; for (int used = 0;; used = 1) {
+#ifdef __APPLE__
+    if (used && !SDL_WaitSemaphoreTimeout(pq, 2000)) { malloc_zone_pressure_relief(0, 0); SDL_WaitSemaphore(pq); } else if (!used)       /* macOS keeps the large blocks that were freed, hundreds of MB */
+#endif
+    SDL_WaitSemaphore(pq); packed *p = &pk[want_[wt++ & 4095]]; void *b = malloc(p->size); fseeko(pf, p->off, SEEK_SET); size_t n = fread(b, 1, p->size, pf);
     int w, h; u32 *px = n == p->size ? qoi_read(b, n, &w, &h) : 0; if (px) free(b); else {        /* tools/art.py makes PNG files */
     SDL_Surface *s = n == p->size ? SDL_LoadPNG_IO(SDL_IOFromConstMem(b, n), true) : 0, *t = s ? SDL_ConvertSurface(s, SDL_PIXELFORMAT_RGBA32) : 0; free(b); if (s) SDL_DestroySurface(s); if (!t) continue;
     w = t->w; h = t->h; px = malloc((size_t)(w*h)*4); for (int y = 0; y < h; y++) memcpy(px + y*w, (u8 *)t->pixels + y*t->pitch, (size_t)w*4); SDL_DestroySurface(t); }
-    stow(p, px, w, h); } return 0; }
+    while (!stow(p, px, w, h)) SDL_Delay(10); } return 0; }
 void art_open(const char *path) { u8 h[8]; char part[1200]; snprintf(part, sizeof part, "%s.part", path); if (!(pf = fopen(path, "rb")) && !(pf = fopen(part, "rb"))) return; if (fread(h, 1, 8, pf) != 8 || (memcmp(h, "TODA", 4) && memcmp(h, "TODP", 4))) return; memcpy(&npk, h + 4, 4); pk = calloc(npk, sizeof *pk); if (fread(pk, sizeof *pk, npk, pf) != npk) { npk = 0; return; }
     if (h[3] == 'P') { u32 n = 0; for (u32 k = 0; k < npk; k++) if (pk[k].size) pk[n++] = pk[k]; npk = n; }         /* art.c is not finished: what there is, in the order of the fingerprints as well */
-    pq = SDL_CreateSemaphore(0); SDL_DetachThread(SDL_CreateThread(unpack, "art", 0)); if (g_verbose) fprintf(stderr, "%u redrawn pictures\n", npk); }
+    if (npk) g_blayers = 4; pq = SDL_CreateSemaphore(0); SDL_DetachThread(SDL_CreateThread(unpack, "art", 0)); if (g_verbose) fprintf(stderr, "%u redrawn pictures\n", npk); }
 static void from(quad *q, art *a) {
     q->sx = a->x; q->sy = a->y; q->sw = a->w; q->sh = a->h; q->layer = a->layer; q->scale = 1; if (!npk) return; packed *p = in_pack(a->key); if (!p && a->ramp && (p = in_pack(a->gray)) && p->state >= 2) { u32 t = rgba(a->tint); q->lh = 1; q->ox = (float)(t & 255)/255; q->oy = (float)(t >> 8 & 255)/255; q->cw = (float)(t >> 16 & 255)/255; }
     if (!p) { if (st() && !inworld) count("not redrawn", (u32)a->w << 16 | a->h, (u32)(a->key >> 32), (u32)a->key); return; }
-    if (!p->state) { if (wh - wt < 4000) { p->state = 1; want_[wh++ & 4095] = (u32)(p - pk); SDL_SignalSemaphore(pq); } return; }
-    SDL_LockMutex(mx); u32 v = p->state; SDL_UnlockMutex(mx); if (v < 2) return; q->layer = (float)(v >> 2 & 7); q->sx = (float)(v >> 5 & 8191); q->sy = (float)(v >> 18); q->sw = p->w; q->sh = p->h; q->scale = 4;
+    SDL_LockMutex(mx); u32 v = p->state; if (v >= 2) bused[v >> 2 & 7] = step; if (!v && wh - wt < 4000) { p->state = 1; want_[wh++ & 4095] = (u32)(p - pk); SDL_SignalSemaphore(pq); } SDL_UnlockMutex(mx); if (v < 2) return; q->layer = (float)(v >> 2 & 7); q->sx = (float)(v >> 5 & 8191); q->sy = (float)(v >> 18); q->sw = p->w; q->sh = p->h; q->scale = 4;
 }
 /* One picture of a sprite: header at f, its format at f+0x10. 0: run-length data at f+0x11, solid pixels and single ones with opacity.
    1: light added to what is behind it (spells, flames, arrows), as runs of one colour or of several.
    4: a table of lines at the next multiple of 4; a line is a list of spans, then their data: solid, or pairs of (how much shows through, colour). 3, 5 and 6 are in no archive. */
 #define ROW4 u32 l = L32(m, ((f + 0x14) & ~3u) + 4*(u32)y), q = l; if (!l) continue; while (!(L16(m, q + 2) & 0x8000)) q += 4; q += 4;     /* q: the data */ \
     for (int last = 0; !last; l += 4) { int a_ = L16(m, l) & 0x7fff, b_ = L16(m, l + 2) & 0x7fff, solid = L16(m, l) >> 15; last = L16(m, l + 2) >> 15;
+static u32 figure, thing_;               /* the thing in the world that draws itself now: one whose movement is known, or any other */
 #define TITLE 0x291e05ed233d9d26ull      /* the picture behind the title menu and the options */
 enum { FOG = 440, FOGH = 127 }; static u32 *title_low;          /* where a film of fog runs over it, and that part of the picture itself */
 static art *sprite(const u8 *m, u32 f, u32 pal) {
@@ -62,11 +79,11 @@ static art *sprite(const u8 *m, u32 f, u32 pal) {
     int form = m[f+0x10]; u32 p = f + 0x11; u64 fh; if (form != 0 && form != 1 && form != 4) { count("unknown picture format", (u32)form, 0, 0); return 0; }
     if (form == 4) { fh = mix(4, m + f + 4, 13); for (int y = 0; y < h; y++) { ROW4 u32 n = (u32)(b_ - a_)*(solid ? 1 : 2); fh = mix(mix(fh ^ (u64)y, m + l, 4), m + q, n); q += n; } } }
     else { for (int y = 0; y < h;) { u8 o = m[p++]; if (o & 1) p += (o >> 1 & 1) != form ? (o >> 2) + 1u : 1u; else if (o & 2) y++; } fh = mix(1, m + f + 4, p - f - 4); }
-    u64 key = mix(fh, m + pal + 2, 510); art *a = find(key); if (a->key) return a;
+    u64 key = mix(fh, m + pal + 2, 510); art *a = find(key); if (a->key && a->layer != (page + 1) % (DYN - POSES)) return a;       /* what is still in use moves out of the page that is used anew next, while that can still be shown */
     if (nart > capart/2) { forget(-1); a = find(key); }
     if (pg.x + w + 2 > PAGE) { pg.x = 0; pg.y += pg.row; pg.row = 0; }
-    if (pg.y + h + 2 > PAGE) { page = (page + 1) % DYN; pg.x = pg.y = pg.row = 0; forget(page); a = find(key); }
-    *a = (art){key, (u16)page, (u16)(pg.x + 1), (u16)(pg.y + 1), (u16)w, (u16)h, 0, 0, 0}; nart++;
+    if (pg.y + h + 2 > PAGE) { page = (page + 1) % (DYN - POSES); pg.x = pg.y = pg.row = 0; forget(page); a = find(key); }
+    nart += !a->key; *a = (art){key, (u16)page, (u16)(pg.x + 1), (u16)(pg.y + 1), (u16)w, (u16)h, 0, 0, 0, a->px};
     { static u16 g[256]; if (!g[255]) for (u32 k = 1; k < 256; k++) g[k] = (u16)((k >> 3) << 11 | (k >> 2) << 5 | k >> 3); u16 t = L16(m, pal + 510); int even = w < 64 && h < 64 && !form;
       for (u32 k = 1; k < 256 && even; k += 9) { u16 v = L16(m, pal + 2*k); static const int sh[] = {11, 5, 0}, mk[] = {31, 63, 31}; for (int c = 0; c < 3; c++) if (abs((v >> sh[c] & mk[c])*255 - (int)k*(t >> sh[c] & mk[c])) > 2*255) even = 0; }
       if (even) { a->ramp = 1; a->tint = t; a->gray = mix(fh, (u8 *)g + 2, 510); } } pg.x += w + 2; if (h + 2 > pg.row) pg.row = h + 2;
@@ -78,7 +95,8 @@ static art *sprite(const u8 *m, u32 f, u32 pal) {
     else for (int y = 0, x = 0; y < h;) { u8 o = m[p++]; int n = o >> 2;
         if ((o & 3) == 3) for (n++; n--;) PUT(m[p++], 255) else if (o & 1) PUT(m[p++], 255*(32 - (n > 32 ? 32 : n))/32) else if (o & 2) { y++; x = n; } else x += n; }
     if (key == TITLE && !title_low && w == 800 && h == 600) { title_low = malloc(800*FOGH*4); memcpy(title_low, px + 800*FOG, 800*FOGH*4); }
-    push(&ups, &nup, &capup, (upload){page, a->x, a->y, w, h, px}); return a;
+    if ((figure || thing_) && !a->px && w < 300 && h < 300) { a->px = malloc((size_t)(w*h)*4); memcpy(a->px, px, (size_t)(w*h)*4); }
+    queue((upload){page, a->x, a->y, w, h, px}); return a;
 }
 
 /* ---- scenes: one being recorded, one finished, one being shown */
@@ -91,7 +109,7 @@ void scene_init(void) { mx = SDL_CreateMutex(); }
 void scene_lock(void) { SDL_LockMutex(mx); } void scene_unlock(void) { SDL_UnlockMutex(mx); }
 int scene_uploads(upload **u) { *u = ups; int n = nup; ups = 0; nup = capup = 0; return n; }
 pointer *scene_pointer(void) { return &ptr; }
-static void clear(scene *s) { for (int k = 0; k < s->nup; k++) free(s->up[k].px); s->n = s->nup = 0; s->lx = s->ly = s->lrow = s->dx = s->dy = s->drow = 0; s->world = 0; s->camdx = s->camdy = 0; }
+static void clear(scene *s) { for (int k = 0; k < s->nup; k++) free(s->up[k].px); s->n = s->nup = s->nps = 0; s->lx = s->ly = s->lrow = s->dx = s->dy = s->drow = 0; s->world = 0; s->camdx = s->camdy = 0; }
 static item *add(int z, int pipe, float x, float y, float w, float h) {
     if (w < 0 || h < 0) w = h = 0;
     scene *s = &S[rec]; if (s->n == s->cap) s->it = realloc(s->it, (size_t)(s->cap = s->cap ? s->cap*2 : 1024)*sizeof *s->it);
@@ -128,18 +146,66 @@ static void title_sides(int z) {
     if (!tried) { tried = 1; SDL_Surface *s = SDL_LoadPNG_IO(SDL_IOFromConstMem(title_sides_png, title_sides_png_len), true), *t = s ? SDL_ConvertSurface(s, SDL_PIXELFORMAT_RGBA32) : 0;
         if (t && t->w == 2*W && t->h == H && SDL_PremultiplySurfaceAlpha(t, false)) { all = malloc(2*W*H*4); for (int y = 0; y < H; y++) memcpy(all + y*2*W, (u8 *)t->pixels + y*t->pitch, 2*W*4); } else fprintf(stderr, "the title's sides: %s\n", SDL_GetError()); SDL_DestroySurface(s); SDL_DestroySurface(t); }
     if (!all) return;
-    for (int k = 0; k < 2; k++) { SDL_LockMutex(mx); u32 v = side_[k].state; SDL_UnlockMutex(mx);
-        if (v < 2) { u32 *px = malloc(W*H*4); for (int y = 0; y < H; y++) memcpy(px + y*W, all + y*2*W + k*W, W*4); stow(&side_[k], px, W, H); v = side_[k].state; if (g_verbose) fprintf(stderr, "title side %d made ready\n", k); }
+    for (int k = 0; k < 2; k++) { SDL_LockMutex(mx); u32 v = side_[k].state; if (v >= 2) bused[v >> 2 & 7] = step; SDL_UnlockMutex(mx);
+        if (v < 2) { u32 *px = malloc(W*H*4); for (int y = 0; y < H; y++) memcpy(px + y*W, all + y*2*W + k*W, W*4); if (!stow(&side_[k], px, W, H)) { free(px); continue; } SDL_LockMutex(mx); v = side_[k].state; bused[v >> 2 & 7] = step; SDL_UnlockMutex(mx); if (g_verbose) fprintf(stderr, "title side %d made ready\n", k); }
         float w = W/3.6f, x = k ? 800 + 400/3.f - w : -400/3.f; item *i = add(z, P_OVER, x, 0, w, 600); quad *q = &i->q; i->clip[0] = x; i->clip[1] = 0; i->clip[2] = x + w; i->clip[3] = 600;
         q->layer = (float)(v >> 2 & 7); q->sx = (float)(v >> 5 & 8191); q->sy = (float)(v >> 18); q->sw = W; q->sh = H; q->scale = 3.6f; }
 }
+/* ---- the poses between two drawings of a figure (morph.c), made by threads of their own within a few milliseconds: the drawing thread takes them as soon as they are there, in the middle of a step.
+   Until then, or if the drawings are too different, the figure changes half-way. They have layers of the atlas to themselves. */
+enum { PAIRS = 16384 }; typedef struct { s16 dx, dy; u16 x, y, w, h; } slot;
+typedef struct { u64 key; int state; u32 turn; int layer; slot p[3]; } pair;      /* state 1: being made, 2: there, 3: too different; dx, dy: from the later drawing's corner */
+typedef struct job { u64 key; int w, h, x, y, fire; u32 *a, *b, *out[3]; float bad; struct job *next; } job;
+static pair *pairs; static int npair; static job *todo, *made; static int ntodo; static SDL_Mutex *jm; static SDL_Semaphore *js; static struct { int x, y, row; } mg; static int mpage; static u32 turn[LAYERS];
+static u32 changes, inbetween, differ; static double waited;        /* for the log */
+#define LIMIT .45f
+static pair *pair_of(u64 key) { u32 k = (u32)(key >> 24) & (PAIRS - 1); while (pairs[k].key && pairs[k].key != key) k = (k + 1) & (PAIRS - 1); return &pairs[k]; }
+static int poser(void *x) { (void)x;      /* not at a low priority: a busy machine would not run them at all, and a pose is of use for 50 ms */
+    for (;;) { SDL_WaitSemaphore(js); SDL_LockMutex(jm); job *j = todo; if (j) { todo = j->next; ntodo--; } SDL_UnlockMutex(jm); if (!j) continue;        /* the newest first */
+        for (int k = 0; k < 3; k++) j->out[k] = calloc((size_t)(j->w*j->h), 4); j->bad = morph(j->a, j->b, j->w, j->h, 3, j->out, LIMIT, j->fire); free(j->a); free(j->b); SDL_LockMutex(jm); j->next = made; made = j; SDL_UnlockMutex(jm); } return 0; }
+static int poses_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("RC_POSES"); int on = !e || atoi(e); if (on) { SDL_Mutex *q = SDL_CreateMutex(); js = SDL_CreateSemaphore(0); mpage = DYN - POSES; SDL_LockMutex(mx); pairs = calloc(PAIRS, sizeof *pairs); jm = q; SDL_UnlockMutex(mx); int n = SDL_clamp(SDL_GetNumLogicalCPUCores()/3, 1, 4); while (n--) SDL_DetachThread(SDL_CreateThread(poser, "poses", 0)); } v = on; } return v; }
+/* the layer that is used anew next counts as gone already, as a picture on its way may still show what is in it */
+static int there(const pair *r) { return r->state == 2 && r->turn == turn[r->layer] && r->layer != (mpage + 1 == DYN ? DYN - POSES : mpage + 1); }
+/* the drawing thread, with the lock of the pictures: what is ready goes to the atlas */
+static void poses_ready(void) { job *j = made; made = 0; while (j) { pair *p = pair_of(j->key); int ok = j->bad <= LIMIT; if (p->key) p->state = ok ? 2 : 3; else ok = 0;
+        int bx[3][4], room = 0, high = 0; for (int k = 0; ok && k < 3; k++) { u32 *o = j->out[k]; int x0 = j->w, y0 = j->h, x1 = 0, y1 = 0; for (int y = 0; y < j->h; y++) for (int x = 0; x < j->w; x++) if (o[y*j->w + x]) { x0 = SDL_min(x0, x); x1 = SDL_max(x1, x + 1); y0 = SDL_min(y0, y); y1 = SDL_max(y1, y + 1); } if (x1 <= x0) x0 = y0 = 0, x1 = y1 = 1;
+            bx[k][0] = x0; bx[k][1] = y0; bx[k][2] = x1 - x0; bx[k][3] = y1 - y0; room += x1 - x0 + 2; high = SDL_max(high, y1 - y0 + 2); }
+        if (ok) { if (mg.x + room > PAGE) { mg.x = 0; mg.y += mg.row; mg.row = 0; } if (mg.y + high > PAGE) { mpage = mpage + 1 == DYN ? DYN - POSES : mpage + 1; turn[mpage]++; mg.x = mg.y = mg.row = 0; } p->layer = mpage; p->turn = turn[mpage]; mg.row = SDL_max(mg.row, high); }
+        for (int k = 0; k < 3; k++) { if (ok) { int w = bx[k][2], h = bx[k][3]; u32 *px = malloc((size_t)(w*h)*4); for (int y = 0; y < h; y++) memcpy(px + y*w, j->out[k] + (y + bx[k][1])*j->w + bx[k][0], (size_t)w*4);
+                p->p[k] = (slot){(s16)(bx[k][0] + j->x), (s16)(bx[k][1] + j->y), (u16)(mg.x + 1), (u16)(mg.y + 1), (u16)w, (u16)h}; queue((upload){mpage, mg.x + 1, mg.y + 1, w, h, px}); mg.x += w + 2; } free(j->out[k]); }
+        job *d = j; j = j->next; free(d); } }
+/* a drawing at dx, dy from the upper left corner of the one now, at the moment t. A shadow is the drawing at half its height, leaning, its lower edge where the figure's is */
+static quad posed(const pose *p, int dx, int dy, int w, int h, int sx, int sy, int layer, float t) { quad q = p->q[0]; const quad *n = &p->now; q.sx = (float)sx; q.sy = (float)sy; q.sw = (float)w; q.sh = (float)h; q.layer = (float)layer; q.scale = 1;
+    if (p->shadow) { float foot = p->was + (p->tall - p->was)*t, up = (foot - (float)(dy + h))/2, s = n->shear < 0 ? -1.f : 1.f; q.x = n->x + (float)dx + s*up; q.y = n->y - p->tall/2 + foot - up - (float)h/2; q.w = (float)w; q.h = (float)h/2; q.shear = s*(float)h/2; return q; }
+    q.x = n->x + (float)dx; q.y = n->y + (float)dy; q.w = (float)w; q.h = (float)h; if (q.lw > 0) { q.ox = n->ox + (float)dx; q.oy = n->oy + (float)dy; } return q; }
+void scene_poses(scene *s) { if (!pairs || !s) return; SDL_LockMutex(jm); poses_ready();
+    for (int k = 0; k < s->nps; k++) { pose *p = &s->ps[k]; if (!p->seen) { p->seen = 1; changes++; } if (!p->key) continue; pair *r = pair_of(p->key); if (r->state == 3) { differ++; p->key = 0; continue; } if (!r->key || !there(r)) continue;
+        for (int i = 0; i < 3; i++) { slot *a = &r->p[i]; p->q[i+1] = posed(p, a->dx, a->dy, a->w, a->h, a->x, a->y, r->layer, (float)(i + 1)/4); } p->key = 0; inbetween++; waited += (double)(SDL_GetTicksNS() - s->when)/1e6; }
+    SDL_UnlockMutex(jm); }
+void poses_report(void) { if (changes) fprintf(stderr, "poses: %u changes of drawing, %u%% with poses between, on average %.1f ms after the step began, %u%% too different\n", changes, inbetween*100/changes, waited/(inbetween ? inbetween : 1), differ*100/changes); }
+/* every sprite of the things in the world, this step's and the last one's: found again by thing, kind and number */
+typedef struct { u64 id, key; u32 step; s16 l, t; float x, y; int pose; } spr; enum { SPRS = 8192 }; static spr sp[2][SPRS];
+static spr *spr_of(u64 id, u32 at) { spr *b = sp[at & 1]; u32 k = (u32)(id >> 24) & (SPRS - 1), n = 0; while (b[k].step == at && b[k].id != id && n++ < SPRS) k = (k + 1) & (SPRS - 1); return &b[k]; }
+static void between(item *i, art *b, u32 type, int form, float x, float y, int left, int top) { u32 who = figure ? figure : thing_; if (!who || !inworld || npl[cur] > 4000) return; int kind = type == 9 ? 1 : type == 7 ? 2 : 0;
+    u64 id = 0; spr *me = 0, *was; for (u32 n = 0; n < 64; n++) { u32 w[4] = {who, (u32)kind, n, figure != 0}; id = mix(7, (u8 *)w, 16); me = spr_of(id, step); if (me->step != step) break; } if (me->step == step) return;
+    *me = (spr){id, b->key, step, (s16)left, (s16)top, x + camx, y + camy, 0}; was = spr_of(id, step - 1); if (was->step != step - 1 || !pworld) return;
+    float mx_ = was->x - me->x, my_ = was->y - me->y; if (mx_*mx_ + my_*my_ > 90*90) return; if (!figure) { i->dx += mx_; i->dy += my_; }
+    if (was->key == b->key || !g_smooth || !poses_on()) return; art *a = find(was->key); if (!a->key) return; int dx = was->l - left, dy = was->t - top, fire = kind == 2 || form == 1; if (abs(dx) > 200 || abs(dy) > 200) return;
+    scene *s = &S[rec]; if (s->nps == s->capps) s->ps = realloc(s->ps, (size_t)(s->capps = s->capps ? s->capps*2 : 64)*sizeof *s->ps); pose *p = &s->ps[s->nps++]; i->pose = me->pose = s->nps; p->now = i->q; for (int k = 0; k < 4; k++) p->q[k] = i->q; p->key = 0; p->seen = 0; p->shadow = kind == 1; p->tall = b->h; p->was = (float)(dy + a->h);
+    p->q[0] = p->q[1] = posed(p, dx, dy, a->w, a->h, a->x, a->y, a->layer, 0); if (kind == 1) return;       /* a shadow has the shapes of its figure, which comes next */
+    int where[3] = {dx, dy, fire}; u64 key = mix(mix(b->key, (u8 *)&a->key, 8), (u8 *)where, 12) | 1; p->key = key;
+    if (!kind) { u32 w[4] = {who, 1, 0, figure != 0}; spr *sh = spr_of(mix(7, (u8 *)w, 16), step); if (sh->step == step && sh->pose && sh->l == left && sh->t == top) s->ps[sh->pose - 1].key = key; }
+    SDL_LockMutex(jm); if (npair > PAIRS/2) {      /* also with work on its way: that finds its place gone and is dropped */ memset(pairs, 0, PAIRS*sizeof *pairs); npair = 0; } pair *r = pair_of(key); int need = r->state == 0 || (r->state == 2 && !there(r)); if (!a->px || !b->px) need = 0; if (need) { if (!r->key) { r->key = key; npair++; } r->state = 1; } SDL_UnlockMutex(jm); if (!need) return;
+    enum { E = 4 }; job *j = calloc(1, sizeof *j); int x0 = SDL_min(dx, 0) - E, y0 = SDL_min(dy, 0) - E; j->key = key; j->fire = fire; j->x = x0; j->y = y0; j->w = SDL_max(dx + a->w, b->w) + E - x0; j->h = SDL_max(dy + a->h, b->h) + E - y0; j->a = calloc((size_t)(j->w*j->h), 4); j->b = calloc((size_t)(j->w*j->h), 4);
+    for (int k = 0; k < a->h; k++) memcpy(j->a + (k + dy - y0)*j->w + dx - x0, a->px + k*a->w, (size_t)a->w*4); for (int k = 0; k < b->h; k++) memcpy(j->b + (k - y0)*j->w - x0, b->px + k*b->w, (size_t)b->w*4);
+    SDL_LockMutex(jm); j->next = todo; todo = j; if (++ntodo > 64) {      /* the oldest is of no use any more */ job **l = &todo; while ((*l)->next) l = &(*l)->next; job *o = *l; *l = 0; ntodo--; pair *q = pair_of(o->key); if (q->key) q->state = 0; free(o->a); free(o->b); free(o); } SDL_UnlockMutex(jm); SDL_SignalSemaphore(js); }
 static void draw_sprite(const u8 *m, u32 p) {
     u32 f = frame_of(m, p), t = L32(m,p+0x10), par = L32(m,p+0x14); int x = (s16)L16(m,p+6), y = (s16)L16(m,p+10);
     int top = L16(m,f+4), h = L16(m,f+6) - top, left = L16(m,f+8), w = L16(m,f+10) - left; art *a = sprite(m, f, L32(m,p+0x18)); if (!a) return;
     if (t == 9 && !inworld && L8(m, f+0x11) == (u8)((w-1) << 2 | 3)) return;       /* the portraits' shadows never show in the original either */
     if (t == 9) { int half = h/2, dir = (int)L32(m,par), base = y + L16(m,f+6) + (int)L32(m,par+4);
         item *i = add(L16(m,p+8), P_SUB, (float)(x + left), (float)(base - half), (float)w, (float)half); from(&i->q, a); i->q.mode = M_SHADOW; i->q.shear = (float)(dir ? -half : half);
-        i->q.r = (float)(31 - L8(m,par+8))/31; i->q.g = (float)(63 - 2*L8(m,par+9))/63; i->q.b = (float)(31 - L8(m,par+10))/31; MOVES return; }
+        i->q.r = (float)(31 - L8(m,par+8))/31; i->q.g = (float)(63 - 2*L8(m,par+9))/63; i->q.b = (float)(31 - L8(m,par+10))/31; MOVES between(i, a, t, 0, (float)x, (float)y, left, top); return; }
     if (st() && L16(m, p+12)) count("sprite flags", L16(m, p+12), t, m[f+0x10]); if (st() && m[f+0x10]) count("format, type", m[f+0x10], t, 0);
     item *i = add(L16(m,p+8), P_OVER, (float)(x + left), (float)(y + top), (float)w, (float)h); quad *q = &i->q; from(q, a); MOVES 
     #define ADDC q->r = (float)(s8)L8(m,par)/31; q->g = (float)(s8)L8(m,par+1)*2/63; q->b = (float)(s8)L8(m,par+2)/31;
@@ -154,6 +220,7 @@ static void draw_sprite(const u8 *m, u32 p) {
         case 5: { u32 g = L32(m,par+4); count("type 5", L32(m,par), 0, 0); q->cw = 32; q->ch = 1; q->ox = (float)left; grid(q, m + g, (left + w)/32 + 2, 1, 1, 1); } break;
         default: count("unknown sprite type", t, L32(m,par), L32(m,par+4));
     }
+    between(i, a, t, m[f+0x10], (float)x, (float)y, left, top);
     if (a->key == TITLE && !inworld) { title_sides(L16(m,p+8)); titled = g_ext != 0; }
 }
 
@@ -200,17 +267,19 @@ int menu_step(float *x, float *y, int d) {
     for (int k = 0; k < menu_n; k++) for (int j = 0; j < k; j++) if (fabsf(menu_at[k][0] - menu_at[j][0]) < 4 && fabsf(menu_at[k][1] - menu_at[j][1]) > 20) menu = 1;
     for (int k = 0; k < menu_n; k++) { float e = (menu_at[k][1] - *y)*(float)d; if (e > 6 && e < near) near = e, best = k; }
     if (menu && best >= 0) { *x = menu_at[best][0]; *y = menu_at[best][1]; } scene_unlock(); return menu; }
-static int panel[2]; static float away[2];       /* which are open; how far each pushes the square buttons at its side away from the edge */
+static int panel[2]; static float away[2], was_away[2];       /* which are open; how far each pushes the square buttons at its side away from the edge */
 static float vl, vr;                             /* where the game sees the world: vl..vr */
 static int by_z(const void *a, const void *b);
 /* the small square buttons at the sides, above the bar: -1 left, 1 right */
 static int side(const item *i) { const quad *q = &i->q; const float *c = i->clip; return q->w > 23 && q->w < 28 && q->h > 23 && q->h < 28 && c[0] == q->x && c[2] == q->x + q->w && q->y > 300 && c[1] < 480 ? q->x < 47 ? -1 : q->x > 727 ? 1 : 0 : 0; }
 static void panels(scene *s, float e) {
+    static float last[2]; float now[2] = {0, 0}, lag[2] = {0, 0};      /* how far each is open, now and one tick ago */
     int in = -1; float l = 0, r = 0; panel[0] = panel[1] = 0; away[0] = away[1] = 0;      /* l..r: the panel's own place, also while it slides in or out (at x -400 to 0, or 800 to 400) */
     for (int k = 0; k < s->n; k++) { item *i = &s->it[k]; quad *q = &i->q; if (i->world) continue; float *c = i->clip;
-        if (q->mode == M_ART && q->w == 400 && q->h > 500 && q->y == 0 && ((q->x > -400 && q->x <= 0) || (q->x >= 400 && q->x < 800))) { in = q->x > 0; panel[in] = 1; l = SDL_max(q->x, 0); r = SDL_min(q->x + 400, 800); away[in] = SDL_max(away[in], SDL_max(r - l - 12, 0)); }
+        if (q->mode == M_ART && q->w == 400 && q->h > 500 && q->y == 0 && ((q->x > -400 && q->x <= 0) || (q->x >= 400 && q->x < 800))) { in = q->x > 0; panel[in] = 1; l = SDL_max(q->x, 0); r = SDL_min(q->x + 400, 800); away[in] = SDL_max(away[in], SDL_max(r - l - 12, 0)); float o = last[in]; now[in] = r - l; lag[in] = fabsf(now[in] - o) <= 200 ? (now[in] - o)*(in ? 1 : -1) : 0; }
         else if (in >= 0 && (c[0] < l || c[2] > r || c[3] > 525 || side(i))) in = -1;
-        if (in >= 0) moveit(i, in ? e : -e); }
+        if (in >= 0) { moveit(i, in ? e : -e); i->dx = lag[in]; i->panel = (u8)(1 + in); } }
+    for (int k = 0; k < 2; k++) { last[k] = now[k]; }
 }
 static void widen(scene *s) {
     bar.on = 0; if (!g_ext || !s->world) return; float e = g_vis; int n = s->n, b = -1; const float *tip = 0;
@@ -226,8 +295,9 @@ static void widen(scene *s) {
         if (tip && !memcmp(tip, c, 16)) { d = mshift; i->tip = 1; }
         else if (c[1] >= 480) d = mid < bar.l ? -e : mid > bar.r ? e : 0;
         else if (is_round(i) && q->y > 200) d = mid < 300 ? -e : mid > 500 ? e : 0;     /* round buttons above the bar */
-        else if (side(i)) d = (float)side(i)*(e > 40 ? e - away[side(i) > 0] : e);        /* square ones at the sides, or beside the panel there */
+        else if (side(i)) { int k = side(i) > 0; d = (k ? 1.f : -1.f)*(e > 40 ? e - away[k] : e); if (d != 0) { moveit(i, d); if (e > 40) i->dx = (k ? 1.f : -1.f)*(away[k] - was_away[k]); } continue; }        /* square ones at the sides, or beside the panel there */
         if (d != 0) moveit(i, d); }
+    memcpy(was_away, away, sizeof away);
     s->it[b].clip[2] = 0;       /* the bar itself: not drawn, these are instead */
     part(&B, -e, -e, bar.l - e); part(&B, 0, bar.l, bar.r); part(&B, e, bar.r + e, 800 + e);
     for (int k = 0; k < 2; k++) { float a = k ? bar.r : bar.l - e, z = a + e;
@@ -268,7 +338,7 @@ static void say_saved(void) {
     if (what == 1) word(saved_px, saved_w, saved_h, 1, .84f, .5f, a); else word(unsaved_px, unsaved_w, unsaved_h, 1, .45f, .35f, a); }
 W(100011f0) { u32 p = c->ecx, ret = L32(m,c->esp); if (st()) count("process", ret, 0, 0); f_100011f0_orig(c, m);
     if (ret != 0x68001b) return; extern char g_go[]; extern void go(u8 *); if (g_go[0]) go(m); extern int g_heal; extern void heal(u8 *); if (g_heal) heal(m); if (p != mainproc) { mainproc = p; lm.g = 0; clear(&S[rec]); return; }
-    scene *s = &S[rec]; if (lm.g) { quad g = {0}; grid(&g, m + lm.g, lm.w, lm.h, lm.str, 1); for (int k = 0; k < s->n; k++) if (s->it[k].lit) { quad *q = &s->it[k].q; q->lx = g.lx; q->ly = g.ly; q->lw = g.lw; q->lh = g.lh; } lm.g = 0; }
+    scene *s = &S[rec]; if (lm.g) { quad g = {0}; grid(&g, m + lm.g, lm.w, lm.h, lm.str, 1); for (int k = 0; k < s->n; k++) if (s->it[k].lit) { quad *q = &s->it[k].q; q->lx = g.lx; q->ly = g.ly; q->lw = g.lw; q->lh = g.lh; pose *p = s->it[k].pose ? &s->ps[s->it[k].pose - 1] : 0; for (int j = 0; p && j < 4; j++) { quad *o = &p->q[j]; o->lx = g.lx; o->ly = g.ly; o->lw = g.lw; o->lh = g.lh; if (j < 2) { o->ox = p->now.ox + o->x - p->now.x; o->oy = p->now.oy + o->y - p->now.y; } } } lm.g = 0; }
     if (titled == 1) title_fog(32766, title_low); titled = 0;
     qsort(s->it, (size_t)s->n, sizeof *s->it, by_z); widen(s); say_saved(); qsort(s->it, (size_t)s->n, sizeof *s->it, by_z); s->when = SDL_GetTicksNS();
     { extern int g_items; if (g_items) { g_items--; fprintf(stderr, "view %g..%g panels %d %d open %d\n", vl, vr, panel[0], panel[1], g_panels); for (int k = 0; k < s->n; k++) { item *i = &s->it[k]; quad *q = &i->q; if (!i->world) fprintf(stderr, "item z %d pipe %d mode %g at %g %g size %g %g opacity %.2f colour %.2f %.2f %.2f clip %g %g %g %g scale %g src %g %g %g\n", i->z, i->pipe, q->mode, q->x, q->y, q->w, q->h, q->a, q->r, q->g, q->b, i->clip[0], i->clip[1], i->clip[2], i->clip[3], q->scale, q->layer, q->sx, q->sy); } } }
@@ -276,11 +346,11 @@ W(100011f0) { u32 p = c->ecx, ret = L32(m,c->esp); if (st()) count("process", re
         if (q->mode == M_SOLID) { if (q->a < 1 && q->w >= 800 && q->h >= 600) open = 1; continue; }
         if (i->clip[2] - i->clip[0] >= 100 && q->w >= 150 && q->w <= 330 && q->h >= 28 && q->h <= 60 && q->y < 450 && nb < 16) { by[nb][0] = q->x + q->w/2; by[nb++][1] = q->y + q->h/2; }
         open |= q->w >= 200 && q->h >= 30 && q->y < 450 && q->y + q->h > 40 && i->clip[2] - i->clip[0] >= 100 && i->clip[3] - i->clip[1] >= 30; } g_panels = open; scene_lock(); menu_n = nb; memcpy(menu_at, by, sizeof by); scene_unlock(); }
-    scene_lock(); hits(s); int t = done; done = rec; rec = t; ready = 1; scene_unlock(); clear(&S[rec]);
+    scene_lock(); hits(s); pworld = s->world; int t = done; done = rec; rec = t; ready = 1; scene_unlock(); clear(&S[rec]);
     if (!pmap) pmap = calloc(8192, sizeof *pmap); memset(pmap, 0, 8192*sizeof *pmap); for (int k = 0; k < npl[cur] && k < 6000; k++) { u32 h = HASH(pl[cur][k].id); while (pmap[h].id) h = (h + 1) & 8191; pmap[h].id = pl[cur][k].id; pmap[h].k = k; }
-    pworld = S[done].world; pcx = camx; pcy = camy; cur = !cur; npl[cur] = 0;
+    pcx = camx; pcy = camy; cur = !cur; npl[cur] = 0; step++;
 }
-int scene_publish(void) { int r = ready ? 1 + S[done].world : 0; ready = 0; if (r) { scene_lock(); fresh = 1; if (ptr.on) ptr.on--; scene_unlock(); } return r; }
+int scene_publish(void) { int r = ready ? 1 + pworld : 0; ready = 0; if (r) { scene_lock(); fresh = 1; if (ptr.on) ptr.on--; scene_unlock(); } return r; }
 scene *scene_take(void) { if (!fresh) return 0; fresh = 0; int t = show; show = done; done = t; return &S[show]; }
 
 /* The view of the world: (surface, rectangle in world pixels, ...). The original stops where the panel begins; beside the panel the wide picture goes down to the edge. */
@@ -304,5 +374,8 @@ W(0041c9e0) { u32 g = c->ecx, w = L32(m, g + 0x14), a[2], n = 0, at[32]; CPU kee
 static void moved(u32 id, u32 at) { objdx = objdy = 0; if (!inworld) return; float x = (float)(s32)L32(g_mem, at), y = (float)(s32)L32(g_mem, at + 4); int k = cur;
     if (npl[k] == cappl[k]) pl[k] = realloc(pl[k], (size_t)(cappl[k] = cappl[k] ? cappl[k]*2 : 1024)*sizeof(place)); pl[k][npl[k]++] = (place){id, x, y};
     if (pworld) for (u32 h = HASH(id); pmap[h].id; h = (h + 1) & 8191) if (pmap[h].id == id) { place *o = &pl[!cur][pmap[h].k]; float dx = o->x - x, dy = o->y - y; if (dx*dx + dy*dy < 90*90) objdx = dx, objdy = dy; return; } }
-#define OBJ(x) W(x) { moved(L32(m,c->esp+4), L32(m,c->esp+8)); f_##x##_orig(c, m); objdx = objdy = 0; }
+#define OBJ(x) W(x) { moved(L32(m,c->esp+4), L32(m,c->esp+8)); figure = inworld ? L32(m,c->esp+4) : 0; f_##x##_orig(c, m); objdx = objdy = 0; figure = 0; }
 OBJ(0042c170) OBJ(00401e30)
+/* What flies, burns or falls: (its pictures, its place on the screen, ...). The pictures belong to the one thing. */
+#define EFF(x) W(x) { u32 o = thing_; if (inworld) thing_ = L32(m,c->esp+4); f_##x##_orig(c, m); thing_ = o; }
+EFF(00402790) EFF(00402800) EFF(00401840) EFF(00401f60) EFF(005caa10)
